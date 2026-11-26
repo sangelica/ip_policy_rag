@@ -2,7 +2,7 @@
 
 A local, citation-first assistant that answers questions about PhilHealth (Philippine Health Insurance Corporation) circulars and advisories, and refuses when the documents don't support an answer.
 
-> Status: **Phase 1, Stage 2 (upgrade loop)**. Runs fully locally on Ollama. Latest eval: **21 / 22 golden questions pass**.
+> Status: **Phase 1, Stage 2 (upgrade loop), upgrade 6 (grounding check) in progress**. Runs fully locally on Ollama. Latest eval: **22 / 23 golden questions pass**.
 
 ---
 
@@ -42,7 +42,7 @@ Question -> [Guard] -> [Retrieve] -> [Grade] --not relevant--> [Rewrite] -> back
 
 | Area | What it does now |
 |---|---|
-| **Pipeline** | LangGraph state machine with every node and edge wired. Retrieve and Generate are real; Guard, Grade, Rewrite, Check and Fallback are still stubs |
+| **Pipeline** | LangGraph state machine with every node and edge wired. Retrieve, Generate and Check are real. Grade reranks only when the reranker is on, and always routes to Generate. Guard and Rewrite are stubs. Fallback has a refusal message written, but it's switched off for now, so failures stay visible |
 | **Ingest** | PyMuPDF text extraction, with a Tesseract OCR fallback for scanned pages, cached per page |
 | | Whitespace clean-up: single newline → space, paragraph breaks kept |
 | | List-aware chunking (paragraph → numbered item → lettered item → sentence), 700 characters with 100 overlap |
@@ -50,10 +50,12 @@ Question -> [Guard] -> [Retrieve] -> [Grade] --not relevant--> [Rewrite] -> back
 | | `doc_part` metadata ("main" / "annex") per page, from the footer or annex heading. Stored, not yet used in retrieval |
 | | Deterministic chunk IDs (`<file>-p<page>-c<i>`), so re-ingesting overwrites instead of duplicating |
 | **Retrieval** | Hybrid search: vector top 10 + BM25 top 10, fused with Reciprocal Rank Fusion (RRF, k=60), top 4 sent to the LLM. A `mode: vector / hybrid` switch in config |
-| **Generation** | One LLM call with structured output (`Answer` = answer + citations of source, page and quote) |
+| **Reranker** | Optional cross-encoder (`BAAI/bge-reranker-base`) in Grade: reranks the fused top 10 and keeps 4. `rerank.enabled` switch in config; **off**, because it broke Q1 and didn't fix Q18 |
+| **Generation** | One LLM call with structured output (`Answer` = answer + `found` flag + citations of source, page and quote). `found` comes before `citations`, so the model decides whether the answer is there before it cites |
 | **Citation check** | Each quote must appear in a retrieved chunk; source and page are taken from the matched chunk, not from the LLM. Matching ignores spacing, quote styles, punctuation, case and common OCR errors (o/0) |
+| **Grounding check** | `check` sets `grounded` only if `found` and the citations agree: found with at least one verified citation, or not found with none |
 | **Telemetry** | Per-node timings in the graph state, merged by a reducer |
-| **Eval** | Pytest harness over a golden set: checks the answer, the cited page (any of a list of valid pages) and refusals on unanswerable questions |
+| **Eval** | Pytest harness over a golden set: checks the answer, the cited page (any of a list of valid pages), the `found` flag, and empty citations on unanswerable questions |
 | **UI** | Minimal Streamlit page (question in, answer out) |
 
 ---
@@ -67,18 +69,20 @@ Question -> [Guard] -> [Retrieve] -> [Grade] --not relevant--> [Rewrite] -> back
 | `src/ingest.py` | PDF → text (or OCR) → clean-up → abbreviation expansion → chunks with metadata → Chroma |
 | `src/vector_store.py` | One cached Chroma instance, stored under `data/chroma/<provider>/` |
 | `src/retriever.py` | `vector_search`, `bm25_search` and `hybrid_search` (RRF fusion) |
+| `src/reranker.py` | Optional cross-encoder reranker, loaded once and cached |
 | `src/schemas.py` | Pydantic `Citation` / `Answer`, and the LangGraph `QueryState` |
 | `src/nodes.py` | Graph nodes: guard, retrieve, grade, generate (with the citation check), rewrite, check, fallback |
 | `src/state_machine.py` | Wires the nodes and edges and compiles the graph as `app` |
 | `app.py` | Streamlit UI |
 | `eval/test_run_eval.py` | Pytest eval over the golden set, with answer normalisation (currency, separators, trailing zeros) |
-| `eval/golden_set.jsonl` | 22 questions on PA2025-0002 and PC2026-0002 (3 unanswerable) |
+| `eval/golden_set.jsonl` | 23 questions on PA2025-0002 and PC2026-0002 (3 unanswerable). Q22 is an easier wording of Q18, kept next to it |
 | `eval/golden_set_pc2024_0013.jsonl` | 30 questions on PC2024-0013 (waiting for that document to be ingested) |
 | `scripts/check_providers.py`, `scripts/check_schemas.py` | Smoke tests for the model connection and the Pydantic schemas |
 | `docs/PHASE1_PLAN.md` | The build plan: stages, upgrades and how each is measured |
 | `docs/LEARNING_LOG.md` | Dated journal: what was built, surprises, takeaways |
 | `docs/DECISIONS.md` | Architecture decision records (e.g. local Tesseract OCR) |
 | `docs/CHUNK_K_COMPARISON.md` | Chunk size and k experiments |
+| `CLAUDE.md` | Guidance for Claude Code: commands, architecture, gotchas |
 
 ---
 
@@ -126,13 +130,19 @@ Question -> [Guard] -> [Retrieve] -> [Grade] --not relevant--> [Rewrite] -> back
    python -m pytest eval/test_run_eval.py -s     # -s shows answers and timings
    python -m pytest eval/test_run_eval.py -s -x  # stop at the first failure
    ```
-   A full run of 22 questions takes about 6–7 minutes locally.
+   A full run of 23 questions takes about 7 minutes locally.
+
+8. **Lint**
+   ```bash
+   ruff check .          # PEP 8 style and likely bugs
+   ruff format --check . # files that would be reformatted
+   ```
 
 ---
 
 ## Results so far
 
-Eight eval runs on the 22-question golden set. Each row changes one or more settings from the previous row.
+Eleven eval runs: R1–R8 on the 22-question golden set, R9–R11 on 23 questions (Q22 added). Each row changes one or more settings from the previous row.
 
 | Run | Settings | Main change | Passed | Avg time / question |
 |---|---|---|---|---|
@@ -143,20 +153,26 @@ Eight eval runs on the 22-question golden set. Each row changes one or more sett
 | R5 | 700 / 100, hybrid | BM25 + RRF, but on a stale index (re-ingested without a reset) | 19 / 22 (86%) | 18.2 s |
 | R6 | 700 / 100, hybrid | Clean re-ingest | 20 / 22 (91%) | 17.7 s |
 | R7 | 700 / 100, hybrid | Citation check by quote instead of by filename | 19 / 22 (86%) | 16.9 s |
-| R8 | 700 / 100, hybrid | `strip_space()` normalisation in the quote check | **21 / 22 (95%)** | 17.4 s |
+| R8 | 700 / 100, hybrid | `strip_space()` normalisation in the quote check | 21 / 22 (95%) | 17.4 s |
+| R9 | 700 / 100, hybrid | Q22 added; `found` flag in `Answer` | 21 / 23 (91%) | 17.4 s* |
+| R10 | 700 / 100, hybrid | Eval asserts `found`; `check` sets `grounded` | 21 / 23 (91%) | 16.2 s* |
+| R11 | 700 / 100, hybrid | `found` moved before `citations` in `Answer` | **22 / 23 (96%)** | 17.3 s |
 
-**Latest run (R8), in detail:**
+\* Per passing question. The other rows average all questions.
+
+**Latest run (R11), in detail:**
 
 | Measure | Value |
 |---|---|
-| Pass rate | 95% (21 / 22) |
-| Expected page in the top 4 chunks (answerable questions) | 95% |
-| Expected page ranked 1st by vector search alone | 68% |
-| Expected page ranked 1st by BM25 alone | 84% |
+| Pass rate | 96% (22 / 23) |
+| Expected page in the top 4 chunks, hit@4 (answerable questions) | 95% (19 / 20) |
+| Expected page ranked 1st in the fused list | 80% (16 / 20) |
+| MRR@4 | 0.88 |
+| Unanswerable questions refused (`found: False`, no citations) | 100% (3 / 3) |
 | Questions with a dropped citation | 0 |
-| Average time per question | 17.4 s, of which generation 17.3 s and retrieval 0.1 s |
+| Average time per question | 17.3 s, of which generation 17.1 s and retrieval 0.17 s |
 
-**The one remaining failure:** "How are payments to GAMOT facilities made?" fails in every run. The chunks that answer it are never retrieved for that wording, so this is a question-wording problem rather than a chunking or search setting.
+**The one remaining failure:** Q18, "How are payments to GAMOT facilities made?", fails in every run. Neither page that answers it is in the top 4, so the model correctly says it can't find the answer, and the eval fails it because the question is answerable. The reworded Q22 ("How are GAMOT facilities paid by PhilHealth?") passes, so this is a question-wording problem rather than a chunking or search setting. Q3 (Konsulta, not in the index) was fixed in R11 by putting `found` before `citations`: before that, the model refused but still added citations.
 
 **Main lessons:**
 - **Chunk boundaries decide whether a fact can be found.** If the subject and the number land in different chunks, neither chunk matches the question.
@@ -166,6 +182,9 @@ Eight eval runs on the 22-question golden set. Each row changes one or more sett
 - **Never trust LLM-written filenames or quotes as-is.** Mistyped filenames, curly quotes and OCR errors ("6o" for "60") all broke correct citations until the check was made forgiving and anchored to the retrieved chunks.
 - **A correct answer can still fail on its citation**, so the answer and the citation are checked separately.
 - **Latency is almost all generation.** Bigger chunks mean more text for the LLM to read; retrieval takes about 0.1 s.
+- **Structured output is filled in field order.** With `found` after `citations`, the model cited before deciding whether the answer was there. Swapping the order fixed false citations on a refusal.
+- **A check is only as good as what happens after it.** `check` flagged the bad refusal, but a pass-through fallback let it through.
+- **A more advanced component isn't automatically better.** The reranker didn't fix the failure it was added for and broke a question that had passed.
 
 More detail is in [docs/LEARNING_LOG.md](docs/LEARNING_LOG.md).
 
@@ -176,10 +195,10 @@ More detail is in [docs/LEARNING_LOG.md](docs/LEARNING_LOG.md).
 **Finish Phase 1 (local)**
 - [ ] Ingest PC2024-0013 (OCR) and run its 30-question golden set
 - [ ] Fix the remaining failure: query rewriting, or filtering annex chunks with `doc_part`
-- [ ] Eval summary report: hit@k, MRR and refusal accuracy, not just pass / fail
-- [ ] Real **grader**: a cross-encoder reranker that sends weak retrievals to Rewrite
+- [ ] Eval summary report: hit@k, MRR and refusal accuracy, not just pass / fail (calculated by hand for R11; automate in the eval)
+- [ ] Real **grader**: a cross-encoder reranker that sends weak retrievals to Rewrite (reranker built, off; routing to Rewrite still missing)
 - [ ] Real **rewrite**: the LLM reformulates the query, max 2 retries
-- [ ] Real **grounding check**: verify the answer against the chunks, otherwise return the fallback message
+- [~] Real **grounding check**: consistency check done; Q3 fixed by the field order. Next: enable the fallback refusal and make `grounded` a real boolean
 - [ ] **Guard**: mask PhilHealth ID numbers, refuse off-topic questions
 - [ ] Deterministic **premium calculator**: rate × salary, clamped to the floor and ceiling from the circular
 - [ ] Reduce latency: shorter output, prompt ordering for caching, fewer or smaller chunks

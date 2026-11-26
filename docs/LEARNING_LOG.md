@@ -125,7 +125,7 @@ Full eval output lives in the result files, not here; this log keeps the conclus
 ### What I built
 Work from 22, 25 and 26 Nov, still uncommitted (in progress).
 - `schemas.py`: a new `found: bool` field on `Answer`. The model says whether the excerpts contain the answer.
-  - After R9, moved `found` above `citations`, so the model decides before it cites. Not measured yet.
+  - After R10, moved `found` above `citations`, so the model decides before it cites. Measured in R11: 22/23, Q3 fixed.
   - `Citation.page` now has `ge=1`, so page 0 is rejected.
 - `nodes.py`:
   - `check` is no longer a stub. `grounded` is True only if `found` and the citations agree: found with at least one citation, or not found with none.
@@ -137,23 +137,23 @@ Work from 22, 25 and 26 Nov, still uncommitted (in progress).
 ### Results
 | Run | Passed | Notes |
 |---|---|---|
-| `found` flag added, `check` only prints it (22 Nov) | 21/23 | Q3 refused correctly but cited 4 chunks. Q18 not found, no citation. 17.4 s per passing question, 17.3 s of it generation |
-| eval asserts `found`; `check` sets `grounded` (R9, 25 Nov) | 21/23 | Same two failures. `check` flagged Q3 (`grounded: False`), but `fallback` let it through. 16.2 s per passing question, 16.1 s generation. No citations dropped |
-| switch found and citations in Answer schema (26 Nov) | Passed | If citations appeared first, LLM would add citations before identifying that answers were not relevant? Passing if found flag is not in schema |
+| R9: `found` flag added, `check` only prints it (22 Nov) | 21/23 | Q3 refused correctly but cited 4 chunks. Q18 not found, no citation. 17.4 s per passing question, 17.3 s of it generation |
+| R10: eval asserts `found`; `check` sets `grounded` (25 Nov) | 21/23 | Same two failures. `check` flagged Q3 (`grounded: False`), but `fallback` let it through. 16.2 s per passing question, 16.1 s generation. No citations dropped |
+| R11: `found` moved before `citations` in `Answer` (26 Nov) | 22/23 | Q3 fixed: `found: False` and no citations. All 3 unanswerable questions refused. Only Q18 fails: pages 2 and 24 not in the top 4, so the model says not found, with no citation. Fallback never reached, no citations dropped. hit@4 19/20, MRR@4 0.88. 17.3 s per question (all 23), 17.1 s generation, 0.17 s retrieval |
 
 ### Surprises / bugs
-1. **Refusals still come with citations.** On Q3 (Konsulta, not in the index) the answer and `found: False` were right, but the model added 4 quotes: the opening sentence of each retrieved chunk, in retrieval order. The same thing happened on 17 Nov, and in both runs with `found`.
+1. **Refusals still come with citations.** On Q3 (Konsulta, not in the index) the answer and `found: False` were right, but the model added 4 quotes: the opening sentence of each retrieved chunk, in retrieval order. The same thing happened on 17 Nov, and in R9 and R10. Fixed in R11 by the field order.
 2. **The quote check confirms a quote exists, not that it supports the answer.** All 4 Q3 quotes are real text from the chunks, so none were dropped.
 3. **`check` caught it, and the stub after it hid the catch.** Q3 got `grounded: False` and went to `fallback`, which returned the answer unchanged.
-4. **Q18 passed the answer check by accident.** The answer quoted the garbled payment form, "DACPS DCheck DOther". "ACPS" is an accepted answer, and `contains()` only guards against matches inside numbers, so it matched inside "DACPS". Only the citation check failed it.
+4. **Q18 passed the answer check by accident (R9–R10).** The answer quoted the garbled payment form, "DACPS DCheck DOther". "ACPS" is an accepted answer, and `contains()` only guards against matches inside numbers, so it matched inside "DACPS". Only the citation check failed it.
 5. **The schema smoke test had been broken without anyone noticing.** `check_schemas.py` still imported `State` after the rename to `QueryState`. When I added `found`, I first put it inside the citation dict. `Citation` silently ignores unknown keys, so `Answer` still said `found` was missing.
 6. **The golden set has had 23 questions since Q22 was added**, but the README still says 22.
 
 ### Takeaways
 - **Enforce a refusal in code, not only in the prompt.** A 7B model ignores "citations must be empty" when it's refusing. If `found` is False, clear the citations. (Q3, 17 and 22–25 Nov)
 - **Structured output is filled in field order.** With `found` after `citations`, the model cites before deciding whether the answer is there.
-- ** Switching the order of found flag and citations in Answer schema makes test query 3 passing ** 
-- **A check is only as good as what happens after it.** `check` was right, but a pass-through `fallback` made the result look like `check` had missed it. (Q3, R9)
+- **Switching the order of `found` and `citations` in the `Answer` schema makes Q3 pass.** (R11: 21/23 → 22/23)
+- **A check is only as good as what happens after it.** `check` was right, but a pass-through `fallback` made the result look like `check` had missed it. (Q3, R10)
 - **Short answer terms need word boundaries** in the eval, or they match inside other words. (Q18: "ACPS" in "DACPS")
 - **Pydantic ignores unknown keys by default**, so a field in the wrong place doesn't raise an error. It just disappears.
 - **Smoke tests rot unless something runs them.** The regression skill now runs the cheap checks first and stops at the first failure.
