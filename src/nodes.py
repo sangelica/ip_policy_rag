@@ -113,8 +113,34 @@ def rewrite(state: QueryState) -> dict:
 
 def check(state: QueryState) -> dict:
     start = time.perf_counter()
-    return {"grounded": True, "timings": {"check": time.perf_counter() - start}}  # stub
+    isGrounded = False
+
+    if state["answer"]["found"]:
+        print("check says found")
+    else:
+        print("check says not found")
+
+    # found flag and citations should be consistent
+    # if found, there should be citations, otherwise found flag is false and citations empty
+    isGrounded = ((state["answer"]["found"] and len(state["answer"]["citations"])) or
+                (not state["answer"]["found"] and not len(state["answer"]["citations"])))
+
+    print(isGrounded)
+    return {"grounded": isGrounded, "timings": {"check": time.perf_counter() - start}}  # stub
 
 def fallback(state: QueryState) -> dict:
     start = time.perf_counter()
-    return {"timings": {"fallback": time.perf_counter() - start}}  # stub
+
+    print("refusal reached!")
+    # fallback answer when grounded flag is false, i.e., there's inconsistency with
+    # answers from llm.
+
+    refusal = state["answer"] # TODO REMOVE
+    # TURN OFF for now to catch defects
+    # refusal = {
+    #     "answer": "Not enough information in the provided documents to answer this question.",
+    #     "citations": [],
+    #     "found": False,
+    # }
+
+    return {"answer": refusal, "timings": {"fallback": time.perf_counter() - start}}  # stub

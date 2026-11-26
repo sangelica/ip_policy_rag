@@ -118,3 +118,45 @@ Full eval output lives in the result files, not here; this log keeps the conclus
 - **Keep the hard wording in the golden set and add the easy one beside it.** Replacing the failing question would make the eval pass without the system improving.
 - **A more advanced component isn't automatically better.** The reranker didn't fix the failure it was added for and broke a question that passed. Measure it on the whole golden set before keeping it.
 
+---
+
+## 2026-11-26 — Stage 2: upgrade 6 (check), `found` flag
+
+### What I built
+Work from 22, 25 and 26 Nov, still uncommitted (in progress).
+- `schemas.py`: a new `found: bool` field on `Answer`. The model says whether the excerpts contain the answer.
+  - After R9, moved `found` above `citations`, so the model decides before it cites. Not measured yet.
+  - `Citation.page` now has `ge=1`, so page 0 is rejected.
+- `nodes.py`:
+  - `check` is no longer a stub. `grounded` is True only if `found` and the citations agree: found with at least one citation, or not found with none.
+  - `fallback` has a refusal message written, but it's commented out for now, so failures stay visible. It still returns the model's answer unchanged.
+- `eval/test_run_eval.py`: asserts `found` is True for answerable questions and False for unanswerable ones.
+- `scripts/check_schemas.py`: fixed the import (`State` → `QueryState`) and added `found` to the samples.
+- `CLAUDE.md` for Claude Code, plus project skills for PR review, regression runs and this log.
+
+### Results
+| Run | Passed | Notes |
+|---|---|---|
+| `found` flag added, `check` only prints it (22 Nov) | 21/23 | Q3 refused correctly but cited 4 chunks. Q18 not found, no citation. 17.4 s per passing question, 17.3 s of it generation |
+| eval asserts `found`; `check` sets `grounded` (R9, 25 Nov) | 21/23 | Same two failures. `check` flagged Q3 (`grounded: False`), but `fallback` let it through. 16.2 s per passing question, 16.1 s generation. No citations dropped |
+| switch found and citations in Answer schema (26 Nov) | Passed | If citations appeared first, LLM would add citations before identifying that answers were not relevant? Passing if found flag is not in schema |
+
+### Surprises / bugs
+1. **Refusals still come with citations.** On Q3 (Konsulta, not in the index) the answer and `found: False` were right, but the model added 4 quotes: the opening sentence of each retrieved chunk, in retrieval order. The same thing happened on 17 Nov, and in both runs with `found`.
+2. **The quote check confirms a quote exists, not that it supports the answer.** All 4 Q3 quotes are real text from the chunks, so none were dropped.
+3. **`check` caught it, and the stub after it hid the catch.** Q3 got `grounded: False` and went to `fallback`, which returned the answer unchanged.
+4. **Q18 passed the answer check by accident.** The answer quoted the garbled payment form, "DACPS DCheck DOther". "ACPS" is an accepted answer, and `contains()` only guards against matches inside numbers, so it matched inside "DACPS". Only the citation check failed it.
+5. **The schema smoke test had been broken without anyone noticing.** `check_schemas.py` still imported `State` after the rename to `QueryState`. When I added `found`, I first put it inside the citation dict. `Citation` silently ignores unknown keys, so `Answer` still said `found` was missing.
+6. **The golden set has had 23 questions since Q22 was added**, but the README still says 22.
+
+### Takeaways
+- **Enforce a refusal in code, not only in the prompt.** A 7B model ignores "citations must be empty" when it's refusing. If `found` is False, clear the citations. (Q3, 17 and 22–25 Nov)
+- **Structured output is filled in field order.** With `found` after `citations`, the model cites before deciding whether the answer is there.
+- ** Switching the order of found flag and citations in Answer schema makes test query 3 passing ** 
+- **A check is only as good as what happens after it.** `check` was right, but a pass-through `fallback` made the result look like `check` had missed it. (Q3, R9)
+- **Short answer terms need word boundaries** in the eval, or they match inside other words. (Q18: "ACPS" in "DACPS")
+- **Pydantic ignores unknown keys by default**, so a field in the wrong place doesn't raise an error. It just disappears.
+- **Smoke tests rot unless something runs them.** The regression skill now runs the cheap checks first and stops at the first failure.
+- **`2>&1`** sends error output (stream 2) to the same place as normal output (stream 1), so a pipe or log file captures tracebacks too.
+- **One test:** `pytest "eval/test_run_eval.py::test_golden_data[test_query3]" -s`. The quotes stop zsh reading the brackets as a filename pattern.
+

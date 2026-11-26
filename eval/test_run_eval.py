@@ -98,6 +98,9 @@ def test_golden_data(test_query):
         assert actual_pages & expected_pages, \
             f"cited pages {sorted(actual_pages)}, expected any of {sorted(expected_pages)}"
 
+        # check that answer found flag is True, this is set by the model.
+        assert answer_obj['found']
+
         # grounding: every quote really exists in a retrieved chunk
         #chunk_texts = [compact(d.page_content) for d in chunks]
         #for c in answer_obj['citations']:
@@ -105,6 +108,7 @@ def test_golden_data(test_query):
 
     else:
         assert answer_obj['citations'] == []
+        assert answer_obj['found'] == False
         # how to force llm to reply in specific manner when info is not answerable
     #print(f'Q:{test_query['q']}\nAns:{answer_obj['answer']}\nTiming:{end_time - start_time:.2f}s\n')
     #break
