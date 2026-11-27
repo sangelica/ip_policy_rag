@@ -71,14 +71,14 @@ Each node is a plain function `node(state) -> dict` that returns only the keys i
 
 | Piece | Skeleton version | Status |
 |---|---|---|
-| Ingest | PyMuPDF text (OCR fallback for scanned pages) → recursive chunks → Chroma, metadata `{source, page, chunk, ocr}`, deterministic IDs | Built |
+| Ingest | PyMuPDF text (OCR fallback for scanned pages) → recursive chunks → Chroma, metadata `{source, page, chunk, ocr}`, deterministic IDs | Built. Stage 2 added list-aware splitting, abbreviation expansion and `doc_part` metadata |
 | 1 Guard | One regex masking 12-digit PhilHealth IDs | Stub (returns no change) |
-| 2 Retrieve | Vector search, `k = top_k` from config | Built |
-| 3 Grade | Always "relevant" (edge to Rewrite exists, never taken) | Stub |
-| Rewrite | Query unchanged; must increment `retries` | Stub |
-| 4 Generate | One LLM call with `with_structured_output(Answer)` | Built |
-| 5 Check | Always "grounded" (fallback edge exists) | Stub |
-| Fallback | Sets the config fallback message, empty citations | Stub |
+| 2 Retrieve | Vector search, `k = top_k` from config | Built. Stage 2: hybrid BM25 + vector with RRF (`retrieval.mode` switch) |
+| 3 Grade | Always "relevant" (edge to Rewrite exists, never taken) | Partly built: reranks with a cross-encoder when `rerank.enabled` (currently off), but always returns "relevant" |
+| Rewrite | Query unchanged; must increment `retries` | Stub (doesn't increment `retries` yet) |
+| 4 Generate | One LLM call with `with_structured_output(Answer)` | Built. `Answer` now has a `found` flag (before `citations`), and each citation's quote is checked against the retrieved chunks |
+| 5 Check | Always "grounded" (fallback edge exists) | Built: grounded only if `found` and the citations agree (found with at least one citation, or not found with none) |
+| Fallback | Sets the config fallback message, empty citations | Refusal message written but switched off: still returns the model's answer unchanged, so failures stay visible |
 | Telemetry | `time.perf_counter()` per node → `state["timings"]` (merged by reducer) | Built |
 | Interface | CLI (`python -m src.state_machine "question"`), then Streamlit | Streamlit started; CLI to do |
 | Eval | Golden set + pytest checks | Built |
