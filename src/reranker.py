@@ -12,6 +12,9 @@ def rerank(query: str, docs: list, top_k: int) -> list[tuple]:
     pairs = [(query, d.page_content) for d in docs]
     scores = get_reranker().predict(pairs)
     ranked = sorted(zip(docs, scores), key=lambda x: x[1], reverse=True)
+
+    print("ALL RANKS <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<")
+    print(ranked)
     return ranked[:top_k]
 
 # used to call reranker once

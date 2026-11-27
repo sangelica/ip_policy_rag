@@ -33,3 +33,27 @@ Format: **Decision** — context, choice, why, trade-off.
   - Annexes and templates repeat the question's wording, so BM25 can rank them above the policy text (Q8, Q18). `doc_part` metadata is stored to filter or down-weight annexes later.
   - The first hybrid run (R5) also included an accidental re-ingest without a reset, so its +1 can't be attributed to hybrid search alone; R6, on a clean index, is the fair comparison.
   - Q18 still fails: no retrieval setting finds its chunks for that wording. Query rewriting or a reranker (Stage 2 upgrades 4–5) is the next step.
+
+## ADR-005: Cross Encoder (Turn it off)
+- **Choice:** 
+Turn off the reranker. Initial plan was to use a threshold (based on reranker score) to better determine relevant chunks. This is for Q18 which has been failing with hybrid retrieval only.
+- **Why:**
+However, scores show that it picks best available match rather than "answerability", i.e., unanswerable questions scoring high. Answerable question scoring low.
+1. Unanswerable questions get high scores:
+
+Question	Answerable?	Top score
+What does PhilHealth Konsulta cover?	no	0.864
+Reimbursement price for metformin?	no	0.738
+Fine in pesos for a facility…?	no	0.212
+Q18 (payments to GAMOT facilities)	yes, but fails	0.721
+The reranker scores how closely a chunk matches the topic, not whether it contains the answer. So a threshold can't drive refusals. Those have to stay with found and check.
+
+2. Some answerable questions that pass get very low scores:
+
+Question	Best relevant score
+Does the monthly basic salary include overtime pay?	0.015
+What is the income ceiling?	0.151
+Monthly premium for ₱10,000?	0.241
+All three are from PA2025-0002, the one-page advisory with only 3 chunks.
+- **Trade-off:**
+None for now. The hybrid retrieval works perfectly for 22 out of 23 cases. Will try rewriting the query to see if the problem can be addressed.

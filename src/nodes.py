@@ -1,6 +1,6 @@
 import re, time
 from src.vector_store import get_vector_store
-from src.schemas import QueryState, Answer
+from src.schemas import QueryState, Answer, RewrittenQuery
 from src.config import get_llm,CONFIG
 from src.retriever import hybrid_search, vector_search
 from src.reranker import rerank
@@ -9,19 +9,28 @@ from src.reranker import rerank
 def guard(state: QueryState) -> dict:
     start = time.perf_counter()
     # best practice, this should return elements that changed
-    return {"timings": {"guard": time.perf_counter() - start}} # no change yet, return query as is
+    return {"retries": 0,
+            "timings": {"guard": time.perf_counter() - start}} # no change yet, return query as is
 
 def retrieve(state: QueryState) -> dict:
     start = time.perf_counter()
     cfg = CONFIG["retrieval"]
+
+    if state["retries"] > 0:
+        query = state['rewritten_query']
+    else:
+        query =  state['query']
+
+    print(query)
+
     if cfg.get("mode") == "hybrid":
         if CONFIG['rerank']['enabled']:
             ret_k = CONFIG["retrieval"]["fused_k"]
         else:
             ret_k = CONFIG["retrieval"]["top_k"]
-        docs = hybrid_search(state["query"], ret_k)
+        docs = hybrid_search(query, ret_k)
     else:
-        docs = vector_search(state["query"], CONFIG["retrieval"]["top_k"])
+        docs = vector_search(query, CONFIG["retrieval"]["top_k"])
 
     return {"chunks": docs, "timings": {"retrieve": time.perf_counter() - start}}
 
@@ -29,9 +38,16 @@ def retrieve(state: QueryState) -> dict:
 def grade(state: QueryState) -> dict:
     start = time.perf_counter()
 
+    if state["retries"] > 0:
+        query = state['rewritten_query']
+    else:
+        query =  state['query']
+
+    print(query)
+
     # if reranker turned on, rerank top 'fused_k' elements
     if CONFIG["rerank"]["enabled"]:
-        top_k_chunks = rerank(state["query"], state["chunks"], CONFIG["retrieval"]["top_k"])
+        top_k_chunks = rerank(query, state["chunks"], CONFIG["retrieval"]["top_k"])
 
         for doc, score in top_k_chunks:                       # log while you calibrate
             print(f"RERANK {score:.4f} {doc.id}")
@@ -43,6 +59,13 @@ def grade(state: QueryState) -> dict:
     else:
         # just return true if no need for reranker
         return {"relevant": True, "timings": {"grade": time.perf_counter() - start}}  # stub
+
+def rewrite_s(state: QueryState) -> dict:
+    """
+    node placeholder for potential rewrite after check
+    """
+    start = time.perf_counter()
+    return {"timings": {"rewrite_s": time.perf_counter() - start}} # no change yet, return query as is
 
 
 def strip_space(s):
@@ -109,9 +132,42 @@ def generate(state: QueryState) -> dict:
 
 def rewrite(state: QueryState) -> dict:
     start = time.perf_counter()
-    return {"timings": {"rewrite": time.perf_counter() - start}} # no change yet, return query as is
+    llm = get_llm().with_structured_output(RewrittenQuery)
 
-def check(state: QueryState) -> dict:
+    prompt = f"""You are a search query optimizer for a PhilHealth (Philippine Health Insurance Corporation) policy knowledge base.
+                    Your job is to rewrite user questions so they match the direct, active-voice phrasing used in official PhilHealth circulars and GAMOT facility guidelines.
+
+                    Rules:
+                    1. Convert passive or noun-heavy phrasing into direct, active-voice questions (e.g., change "payments made to X" to "how X is paid").
+                    2. Make the implicit institutional actor explicit (e.g., insert "PhilHealth" as the payer, regulator, or provider when omitted).
+                    3. Keep all domain acronyms intact (e.g., GAMOT, PhilHealth, KonSuLtA).
+                    4. Output ONLY the rewritten query, with no explanation.
+                    5. Do not output the same sentence.
+
+                    Examples:
+                    User: How are payments to GAMOT facilities made?
+                    Rewrite: How are GAMOT facilities paid by PhilHealth?
+
+                    User: What is the process for accreditation renewal?
+                    Rewrite: How does PhilHealth renew facility accreditation?
+
+                    User: {state["query"]}
+                    Rewrite:
+
+                """
+
+    ans = llm.invoke(prompt).model_dump()     # Answer object -> plain dict
+
+    print(ans["rewritten_query"])
+    print(ans["key_terms"])
+    print(state["retries"])
+
+    return {"rewritten_query" : ans["rewritten_query"],
+            "key_terms": ans["key_terms"] ,
+            "retries" : state["retries"] + 1,
+            "timings": {"rewrite": time.perf_counter() - start}} # no change yet, return query as is
+
+def check_grounded(state: QueryState) -> dict:
     start = time.perf_counter()
     isGrounded = False
 
@@ -122,11 +178,11 @@ def check(state: QueryState) -> dict:
 
     # found flag and citations should be consistent
     # if found, there should be citations, otherwise found flag is false and citations empty
-    isGrounded = ((state["answer"]["found"] and len(state["answer"]["citations"])) or
+    isGrounded = bool((state["answer"]["found"] and len(state["answer"]["citations"])) or
                 (not state["answer"]["found"] and not len(state["answer"]["citations"])))
 
     print(isGrounded)
-    return {"grounded": isGrounded, "timings": {"check": time.perf_counter() - start}}  # stub
+    return {"grounded": isGrounded, "timings": {"check_grounded": time.perf_counter() - start}}  # stub
 
 def fallback(state: QueryState) -> dict:
     start = time.perf_counter()

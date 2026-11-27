@@ -23,9 +23,11 @@ ingest:
     PRO: PhilHealth Regional Office
     PROs: PhilHealth Regional Offices
     ACPS: Auto Credit Payment Scheme
+    HF: Health Facilities
+    HFs: Health Facilities
 
 graph:
-  max_retries: 2
+  max_retries: 1
   fallback_message: "Insufficient policy data to confirm."
 
 retrieval:
@@ -38,3 +40,4 @@ retrieval:
 rerank:
   enabled: false         # false = old behaviour, for comparison runs
   model: BAAI/bge-reranker-base
+  rerank_th: 0.5

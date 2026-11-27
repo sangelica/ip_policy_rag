@@ -160,3 +160,37 @@ Work from 22, 25 and 26 Nov, still uncommitted (in progress).
 - **`2>&1`** sends error output (stream 2) to the same place as normal output (stream 1), so a pipe or log file captures tracebacks too.
 - **One test:** `pytest "eval/test_run_eval.py::test_golden_data[test_query3]" -s`. The quotes stop zsh reading the brackets as a filename pattern.
 
+---
+
+## 2026-11-27 — Stage 2: upgrade 4 (reranker threshold), Q18 analysis
+
+### What I built
+- Moved all run logs and eval spreadsheets from the project root into `eval/output/`, renamed as `R<NN>_<date>_<golden set>_<retrieval>_c<chunk>-o<overlap>-k<top_k>[_extra]`. Side runs not in the README table are `R08a/b/c` and `R11b`. `eval/output/` is git-ignored.
+- Ran Q18 alone with the reranker on, first with `fused_k: 10`, then 20 (R11b).
+- Ran the full golden set with the reranker on (R12) and analysed every reranker score to choose a threshold for Grade. Write-up: `eval/output/R12_2026-11-27_rerank-threshold-analysis.md`.
+
+### Results
+| Run | Passed | Notes |
+|---|---|---|
+| R11b: Q18 only, reranker on, `fused_k` 10 → 20 | 0/1 | Same top 4 and answer. Only 17 unique candidates (10 + 10, 3 overlap). p2-c0 now reaches the reranker but scores 0.0004; p24-c0 stays 5th (0.0351 vs 0.0380 for 4th) |
+| R12: full set, reranker on (`fused_k` 10) | 21/23 | Q1 (income ceiling) right answer but no citation; Q18 fails. 8 min 11 s vs about 7 min with the reranker off; grade about 1 s per question |
+
+### Surprises / bugs
+1. **The reranker scores unanswerable questions high.** Konsulta 0.864, metformin price 0.738. It scores how well a chunk matches the topic, not whether it holds the answer.
+2. **Answerable questions can score very low and still pass.** Overtime / MBS 0.015, income ceiling 0.151, ₱10,000 premium 0.241, all from the one-page PA2025-0002.
+3. **Q18's scores look like questions that pass.** 0.721 / 0.055 / 0.048 / 0.038, the same shape as the 2025 premium rate (0.956 / 0.037 / 0 / 0) and the effectivity date (0.971 / 0.037 / 0.029 / 0.011).
+4. **The Q18 answer sentence scores low even on its own:** 0.032 (logit −3.4). The model doesn't match "How are payments … made?" to first-person template wording ("payments due to our … facilities shall be through … ACPS").
+5. **The Q18 answer is in an annex** (p24, Annex D). Filtering out annex chunks would remove the right answer.
+6. **The Q18 refusal includes an unsupported inference** ("it can be inferred that payments are made based on valid and compliant claims…"). With `found: False` and no citations, `check` sees it as consistent, so it reaches the user.
+7. **Each candidate list is printed 10 times** in the log: a debug `print` inside a loop.
+
+### Takeaways
+- **Reranker scores are a sigmoid of a logit (0–1), not probabilities.** They rank chunks for one question; the low end is squashed (0.035 and 0.0004 are logits −3.3 and −7.8).
+- **No reranker threshold separates good retrieval from weak on this golden set.** "≥ 2 chunks above 0.3" catches Q18 but sends 5 passing answerable questions and all 3 unanswerable ones to Rewrite. (R12)
+- **Refusals can't come from the reranker.** Unanswerable questions score as high as answerable ones, so refusing stays with `found` and `check`.
+- **"At least 2 relevant chunks" is unfair to one-page documents**, where one chunk usually holds the fact.
+- **A bigger `fused_k` only helps if the reranker values what it lets in.** (R11b: p2-c0 got in and scored 0.0004)
+- **Keep the reranker off for now:** 22/23 off vs 21/23 on, and faster. If Grade gets a gate, make it a safety net (`threshold 0.01`, `min_relevant 1`), and test the 0.3 / 2-chunk rule only once a real Rewrite exists.
+- **When `found` is False, replace the answer text with the standard refusal in code**, so inferred claims don't reach the user.
+- **Next for Q18:** Check → Rewrite when `found: False`, or a stronger reranker (`bge-reranker-large`, `bge-reranker-v2-m3`).
+

@@ -21,10 +21,14 @@ docs/PHASE2_PLAN.md
 Claude outputs/
 
 # Local eval output
+eval/output/
 *.xlsx
 ~$*
 /0013.txt
 /2025_*.txt
+/test*.txt
+/alltest.txt
+/hist.txt
 .pytest_cache/
 
 # OS / editor

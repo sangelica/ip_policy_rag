@@ -121,7 +121,7 @@ def hybrid_search(query: str, ret_k: int) -> list[Document]:
     # Go through each search's ranked list in turn: vector first, then BM25.
     for ranking in (vector_search(query, candidates_k), bm25_search(query, candidates_k)):
         for rank, doc in enumerate(ranking, start=1):
-            print(f" rank {rank:>2}  {doc.id}")
+            print(f"\nrank {rank:>2}  {doc.id}")
             rrf_scores[doc.id] = rrf_scores.get(doc.id, 0) + 1 / (rrf_k + rank)
             docs_by_id[doc.id] = doc
 

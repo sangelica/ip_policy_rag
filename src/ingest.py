@@ -33,7 +33,7 @@ def _build_abbrev_pattern(abbrevs: dict[str, str]) -> re.Pattern | None:
         a = re.escape(abbr)
         # Full form: any whitespace between words (line breaks, double spaces), any
         # letter case, optionally already followed by "(ABBR)" so it isn't doubled.
-        f = r"\s+".join(re.escape(word) for word in full.split())
+        f = r"[\s\-]+".join(re.escape(word) for word in full.split())
         alts.append((len(full), rf"(?P<f{i}>\b(?i:{f})\b(?:\s*\({a}\))?)"))
         # Abbreviation: whole word, case-sensitive (so the word "pro" is left alone).
         alts.append((len(abbr), rf"(?P<a{i}>\b{a}\b)"))

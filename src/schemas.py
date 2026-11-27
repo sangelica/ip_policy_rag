@@ -34,14 +34,29 @@ class Answer(BaseModel):
         description="Excerpts supporting the answer. Empty if the excerpts don't answer the question."
     )
 
+class RewrittenQuery(BaseModel):
+    rewritten_query: str = Field(
+        description=(
+            "The question rewritten in the wording a PhilHealth circular would use. "
+                    "Keep every key term unchanged. One sentence, no explanation."
+        )
+    )
+
+    key_terms: list[str] = Field(
+        description="Exact terms from the 'Question:' specified that must not change: names, abbreviations, "
+                    "circular numbers, amounts, e.g. GAMOT, ACPS, PC 2026-0002, ₱20,000."
+    )
+
 
 def merge(a: dict, b: dict) -> dict:
-    """LangGraph reducer: combine a node's update with the existing value instead of overwriting."""
-    return {**a, **b}
+    """LangGraph reducer: add each node's time to its earlier runs (retries) instead of overwriting."""
+    return {**a, **{k: a.get(k, 0) + v for k, v in b.items()}}
 
 
 class QueryState(TypedDict, total=False):
     query: str                         # the question (masked by Guard, changed by Rewrite)
+    rewritten_query: str               # query rewritten
+    key_terms: list[str]               # key terminologies in query
     chunks: list[Document]             # retrieved Documents
     relevant: bool                     # Grade's verdict
     retries: int                       # Rewrite counter
