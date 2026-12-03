@@ -19,12 +19,25 @@ ingest:
   chunk_size: 700            # experimenting (was 200); record results in LEARNING_LOG
   chunk_overlap: 100          # skeleton: fixed chunks; upgrade 1 adds overlap
   list_aware_split: true
+  parser: hybrid           # pymupdf | hybrid. hybrid: scanned PDFs go through docling (prose from
+                            # macOS Vision OCR, tables from the PDF's own text layer); digital PDFs
+                            # always use pymupdf. See scripts/compare_parsers.py, compare_tables.py
   abbreviations:            # B1: abbreviation -> full form
     PRO: PhilHealth Regional Office
     PROs: PhilHealth Regional Offices
     ACPS: Auto Credit Payment Scheme
     HF: Health Facilities
     HFs: Health Facilities
+    ACA: Accredited Collecting Agent        # R20 Q26: answer chunk says only "ACA"
+    ACAs: Accredited Collecting Agents
+    CRA: Collection and Remittance Agreement
+    VSD: Ventricular Septal Defect          # R20 Q40: rate row says only "VSD"
+    CABG: Coronary Artery Bypass Graft
+    TOF: Tetralogy of Fallot
+
+citations:
+  match: loose          # strict = exact substring only (R21 and earlier) | loose = also list marker,
+                        # spaces and short omissions; see match_quote in src/nodes.py
 
 graph:
   max_retries: 1
@@ -36,8 +49,10 @@ retrieval:
   top_k: 4              # how many go to the LLM
   rrf_k: 60             # RRF constant
   fused_k: 10           # NEW: how many fused chunks go to the reranker
+  neighbours: 1         # 0 = off (R23 and earlier) | 1 = stitch the next chunk on the same page
+                        # when it carries on a list; see add_neighbours in src/retriever.py
 
 rerank:
-  enabled: false         # false = old behaviour, for comparison runs
+  enabled: true         # false = old behaviour, for comparison runs
   model: BAAI/bge-reranker-base
   rerank_th: 0.5

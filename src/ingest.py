@@ -1,5 +1,6 @@
 import pymupdf
 import re
+import yaml
 
 from pathlib import Path
 from langchain_chroma import Chroma
@@ -7,6 +8,7 @@ from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from src.config import CONFIG, PROJECT_ROOT, get_embeddings
+from src.docling_parser import fix_numbers, is_scanned, pack_rows, parse_pdf
 from src.vector_store import get_vector_store
 
 RAW_DIR = PROJECT_ROOT / CONFIG["ingest"]["raw_dir"]
@@ -100,34 +102,155 @@ def page_text(page: pymupdf.Page, cache_dir: Path) -> tuple[str, bool]:
     return text, True
 
 
+# ---------------------------------------------------------------------------------------
+# Context header: every chunk starts with the circular it comes from (and the annex, on
+# annex pages), e.g.
+#   PC 2026-0022 · PhilHealth GAMOT Nationwide Implementation (Revision 1) › Annex A.2: GAMOT Fixed Fee Schedule
+# so search and the LLM can tell near-identical text in different circulars apart.
+# ---------------------------------------------------------------------------------------
+
+REGISTRY_PATH = PROJECT_ROOT / CONFIG["ingest"].get("registry", "data/registry.yaml")
+REGISTRY: dict[str, dict] = (yaml.safe_load(REGISTRY_PATH.read_text(encoding="utf-8")) or {}) if REGISTRY_PATH.exists() else {}
+
+# "Annex A.2: GAMOT Fixed Fee Schedule" at the start of an annex page. OCR variants seen:
+# "Annex A.i:" / "Annex A,i,:" (for A.1), "Annex B.2\". Title = capitalised words and
+# short connectors, stopping at the first other word.
+_TITLE_WORD = r"(?:[A-Z][\w'’/&()\-]*|and|of|for|the|in|to|on|or|with|by)"
+ANNEX_TITLE_RE = re.compile(
+    rf"^\s*Annex\s+([A-Z](?:[.,]\s?[0-9iIl]{{1,2}}[.,]?)?|[IVX]+)\s*[:;.\\]\s*({_TITLE_WORD}(?:\s+{_TITLE_WORD}){{0,9}})")
+ANNEX_FOOTER_ID = re.compile(r"Page\s+\d+\s+of\s+\d+\s+of\s+Annex\s+([A-Z](?:[.,]\s?[0-9iIl]{1,2})?)", re.IGNORECASE)
+_CONNECTORS = {"and", "of", "for", "the", "in", "to", "on", "or", "with", "by"}
+
+
+def norm_annex_id(raw_id: str) -> str:
+    """OCR variants of one annex id -> one form: "A.i", "A,i,", "A. 1", "A.1." -> "A.1"."""
+    s = raw_id.replace(",", ".").replace(" ", "").replace("\\", "").rstrip(".")
+    return re.sub(r"\.[iIl]$", ".1", s)
+
+
+def trim_title(text: str) -> str:
+    """Keep the title words at the start of text and stop where the page's next text
+    begins: the "Republic of the Philippines" letterhead, an ALL-CAPS heading (two
+    capitalised words in a row such as "PERFORMANCE COMMITMENT"), or a repeated word
+    ("GAMOT Fixed Fee Schedule Fixed Fee ..."). At most 12 words."""
+    words, seen = [], set()
+    for token in text.split():
+        w = token.strip("()“”\"'‘’,;:.")                  # "Schedule)," -> "Schedule"
+        if (not w or not re.fullmatch(_TITLE_WORD, w) or w.lower() in seen
+                or w in ("Republic", "Annex", "Page")     # letterhead / next list item / footer
+                or re.fullmatch(r"[IVX]{1,4}", w)         # next section's numeral: "VI. PENALTY"
+                or (words and token.startswith("("))):    # an aside after the title: "(ME Form)"
+            break
+        if len(words) >= 2 and len(w) >= 3 and w.isupper() and words[-1].isupper() and len(words[-1]) >= 3:
+            words.pop()                                   # drop the first word of the caps run too
+            break
+        words.append(w)
+        seen.add(w.lower())
+        if len(words) == 12 or token[-1] in ",;:)." :     # punctuation after a word ends the title
+            break
+    while words and words[-1] in _CONNECTORS:             # "Checklist of" -> "Checklist"
+        words.pop()
+    while len(words) > 1 and len(words[-1]) == 1:         # stray single letters: "Template I"
+        words.pop()
+    return " ".join(words)
+
+
+ANNEX_LIST_ITEM = re.compile(r"Annex\s+([A-Z](?:[.,]\s?[0-9iIl]{1,2}[.,]?)?)\s*[:;.\\]\s*")
+
+
+def annex_titles(pdf_file: pymupdf.Document) -> dict[str, str]:
+    """Annex id -> title, read from the circular's own list of annexes in its main text
+    ("J. Annexes ... Annex A: Pre-authorization Checklist and Request Form Annex B: ...").
+    The list gives cleaner titles than the annex pages, whose headings run into the
+    page's letterhead and table headers. The list sits near the end of the main text, so
+    the last mention of each id wins over earlier in-text references ("(Annex B: List...").
+    Main pages are those whose footer doesn't say "of Annex" (doc_part() can mislabel a
+    main page that starts with an annex title, e.g. the list continuing on a new page)."""
+    titles: dict[str, str] = {}
+    for page in pdf_file:
+        raw = page.get_text("text")
+        if ANNEX_FOOTER.search(raw):
+            continue
+        text = " ".join(raw.split())
+        for m in ANNEX_LIST_ITEM.finditer(text):
+            title = trim_title(text[m.end():])
+            if len(title) >= 4:
+                titles[norm_annex_id(m.group(1))] = title
+    return titles
+
+
+def annex_label(raw_text: str, current: str, titles: dict[str, str]) -> str:
+    """The annex this page belongs to, e.g. "Annex A.2: GAMOT Fixed Fee Schedule".
+
+    A page that starts with an annex heading, or whose footer names an annex ("Page 2 of
+    6 of Annex C"), sets the annex; other annex pages continue the current one. The title
+    comes from the circular's annex list (titles), else from the page heading.
+    """
+    m = ANNEX_TITLE_RE.match(" ".join(raw_text.split()))
+    footer = ANNEX_FOOTER_ID.search(raw_text)
+    if m:
+        annex_id, heading_title = norm_annex_id(m.group(1)), trim_title(m.group(2))
+    elif footer:
+        annex_id, heading_title = norm_annex_id(footer.group(1)), ""
+    else:
+        return current
+    if current.split(":")[0] == f"Annex {annex_id}" and not m:
+        return current                                    # same annex continues: keep its title
+    title = titles.get(annex_id) or heading_title
+    return f"Annex {annex_id}: {title}" if title else f"Annex {annex_id}"
+
+
+def chunk_header(file_name: str, annex: str = "") -> str:
+    """'PC 2026-0019 · Z Benefits Package for Kidney Transplantation (Revision 1)', plus
+    ' › Annex …' on annex pages. Falls back to the file name for a PDF that isn't in
+    data/registry.yaml."""
+    reg = REGISTRY.get(file_name)
+    head = (f"{reg['type']} {reg['year']}-{reg['number']:04d} · {reg['short_title']}"
+            if reg else Path(file_name).stem)
+    return f"{head} › {annex}" if annex else head
+
+
+def make_splitter(chunk_size: int) -> RecursiveCharacterTextSplitter:
+    """The text splitter for one chunk-body size (chunk_size minus the header)."""
+    if not CONFIG["ingest"]["list_aware_split"]:
+        return RecursiveCharacterTextSplitter(chunk_size=chunk_size,
+                                              chunk_overlap=CONFIG["ingest"]["chunk_overlap"])
+    # Try to cut at paragraphs, then numbered items, then lettered items, then sentences
+    # List aware chunking so that middle of an item in list is not cut off
+    return RecursiveCharacterTextSplitter(
+        chunk_size=chunk_size,
+        chunk_overlap=CONFIG["ingest"]["chunk_overlap"],
+        separators=[
+            r"\n\n",            # paragraph break
+            r"(?=\s\d{1,2}\.\s)",   # before " 3. "  (numbered item)
+            r"(?=\s[a-z]\.\s)", # before " c. "  (lettered sub-item)
+            r"(?<=\.)\s",       # after a full stop (sentence end)
+            r"\s",              # any space
+            "",                 # last resort: any character
+        ],
+        is_separator_regex=True,
+    )
+
+
 """ Ingest pdf file"""
 def ingest(vector_store: Chroma, file=FILE):
     cache_dir = OCR_DIR / Path(file).stem          # data/ocr/PC2024-0013/
+    file_name = Path(file).name
+    reg = REGISTRY.get(file_name, {})
+    if not reg:
+        print(f"warning: {file_name} is not in {REGISTRY_PATH.name}; header uses the file name")
+    annex = ""                                     # current annex label, carried across pages
+    stem = Path(file).stem
+
+    # ingest.parser: hybrid sends scanned PDFs through docling (prose from Vision OCR, tables
+    # from the text layer, see src/docling_parser.py); digital PDFs always use PyMuPDF.
+    use_docling = CONFIG["ingest"].get("parser", "pymupdf") == "hybrid" and is_scanned(Path(file))
+    parser = "hybrid" if use_docling else "pymupdf"
+    parsed = parse_pdf(Path(file)) if use_docling else {}   # page -> (prose, tables)
+    print(f"{file_name}: parser {parser}")
+
     with pymupdf.open(file) as pdf_file:
-
-        # Built once per file, not per page; sizes come from config.yaml so evals record them.
-        if not CONFIG["ingest"]["list_aware_split"]:
-            splitter = RecursiveCharacterTextSplitter(
-                chunk_size=CONFIG["ingest"]["chunk_size"],
-                chunk_overlap=CONFIG["ingest"]["chunk_overlap"],
-            )
-        else:
-
-            # Try to cut at paragraphs, then numbered items, then lettered items, then sentences
-            # List aware chunking so that middle of an item in list is not cut off
-            splitter = RecursiveCharacterTextSplitter(
-                chunk_size=CONFIG["ingest"]["chunk_size"],
-                chunk_overlap=CONFIG["ingest"]["chunk_overlap"],
-                separators=[
-                    r"\n\n",            # paragraph break
-                    r"(?=\s\d+\.\s)",   # before " 3. "  (numbered item)
-                    r"(?=\s[a-z]\.\s)", # before " c. "  (lettered sub-item)
-                    r"(?<=\.)\s",       # after a full stop (sentence end)
-                    r"\s",              # any space
-                    "",                 # last resort: any character
-                ],
-                is_separator_regex=True,
-            )
+        titles = annex_titles(pdf_file)            # annex id -> title, from the circular's annex list
 
         for page_num in range(len(pdf_file)):
             page = page_num + 1  # PyMuPDF is 0-based; citations use human page numbers
@@ -137,17 +260,44 @@ def ingest(vector_store: Chroma, file=FILE):
                 print(f"skipped page {page}: no text")
                 continue
 
+            # Annex detection always reads the PyMuPDF text: its footers ("Page 2 of 6 of
+            # Annex C") and headings are what the annex regexes are tuned on.
             part = doc_part(text)  # detect before cleanup, while footer/heading line breaks are intact
+            annex = annex_label(text, annex, titles) if part == "annex" else ""
 
-            #re.sub(r"\s*\n\s*", " ", text)
-            text = re.sub(r"[ \t]*\n[ \t]*\n\s*", "\n\n", text)   # 1. tidy paragraph breaks to exactly "\n\n"
-            text = re.sub(r"(?<!\n)\n(?!\n)", " ", text)          # 2. single newline → space
-            text = expand_abbreviations(text)                     # 3. "PRO" / full form → "Full Form (PRO)"
-            chunks = splitter.split_text(text)
+            # Context header on every chunk. The header counts towards chunk_size, so the
+            # body is split to (chunk_size - header) and each chunk stays within chunk_size.
+            header = chunk_header(file_name, annex)
+            body_size = max(200, CONFIG["ingest"]["chunk_size"] - len(header) - 2)   # 2 = "\n\n"
+
+            chunks = []   # (chunk id, text, content_type)
+            if use_docling:
+                prose, tables = parsed.get(page, ("", []))
+                # docling items are already whole paragraphs: no line-break clean-up needed
+                prose = expand_abbreviations(fix_numbers(prose))
+                chunks += [(f"{stem}-p{page}-c{i}", f"{header}\n\n{c}", "text")
+                           for i, c in enumerate(make_splitter(body_size).split_text(prose))]
+                # tables: whole rows only, each chunk starts with header + table heading/caption
+                table_texts = []
+                for prefix, rows in tables:
+                    rows = [expand_abbreviations(fix_numbers(r)) for r in rows]
+                    start = f"{header}\n\n{prefix}" if prefix else f"{header}\n"
+                    table_texts += pack_rows(start, rows, CONFIG["ingest"]["chunk_size"])
+                chunks += [(f"{stem}-p{page}-t{j}", t, "table") for j, t in enumerate(table_texts)]
+            else:
+                text = re.sub(r"[ \t]*\n[ \t]*\n\s*", "\n\n", text)   # 1. tidy paragraph breaks to exactly "\n\n"
+                text = re.sub(r"(?<!\n)\n(?!\n)", " ", text)          # 2. single newline → space
+                text = expand_abbreviations(text)                     # 3. "PRO" / full form → "Full Form (PRO)"
+                chunks += [(f"{stem}-p{page}-c{i}", f"{header}\n\n{c}", "text")
+                           for i, c in enumerate(make_splitter(body_size).split_text(text))]
+
+            if not chunks:
+                print(f"skipped page {page}: no chunks")
+                continue
 
             docs = []
             ids = []
-            for i, chunk in enumerate(chunks):
+            for i, (chunk_id, chunk, content_type) in enumerate(chunks):
 
                 print("==============")
                 print(chunk)
@@ -156,10 +306,18 @@ def ingest(vector_store: Chroma, file=FILE):
                 metadata["source"] = Path(file).name
                 metadata["page"] = page
                 metadata["chunk"] = i
-                metadata["ocr"] = used_ocr  # OCR text has character errors: trust it less
+                metadata["ocr"] = used_ocr or use_docling  # OCR text has character errors: trust it less
                 metadata["doc_part"] = part  # "annex" or "main"
+                metadata["content_type"] = content_type  # "text" or "table" (a table's rows)
+                metadata["parser"] = parser              # "pymupdf" or "hybrid"
+                # From data/registry.yaml (Chroma metadata can't be None: "" / 0 when unknown)
+                metadata["circular_type"] = reg.get("type", "")      # "PC" circular / "PA" advisory
+                metadata["circular_year"] = reg.get("year", 0)       # e.g. 2026
+                metadata["circular_number"] = reg.get("number", 0)   # e.g. 19
+                metadata["title"] = reg.get("title", "")
+                metadata["annex"] = annex                            # e.g. "Annex A.2: GAMOT Fixed Fee Schedule"
                 doc = Document(page_content = chunk, metadata=metadata)
-                ids.append(f"{Path(file).stem}-p{page}-c{i}")
+                ids.append(chunk_id)
                 docs.append(doc)
 
             vector_store.add_documents(docs, ids=ids)

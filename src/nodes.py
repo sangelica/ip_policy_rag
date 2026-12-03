@@ -1,8 +1,8 @@
-import re, time
+import difflib, itertools, re, time
 from src.vector_store import get_vector_store
 from src.schemas import QueryState, Answer, RewrittenQuery
 from src.config import get_llm,CONFIG
-from src.retriever import hybrid_search, vector_search
+from src.retriever import add_neighbours, hybrid_search, vector_search
 from src.reranker import rerank
 
 
@@ -32,6 +32,10 @@ def retrieve(state: QueryState) -> dict:
     else:
         docs = vector_search(query, CONFIG["retrieval"]["top_k"])
 
+    # without the reranker these are the final chunks: stitch list continuations now
+    if cfg.get("neighbours", 0) and not CONFIG['rerank']['enabled']:
+        docs = add_neighbours(docs)
+
     return {"chunks": docs, "timings": {"retrieve": time.perf_counter() - start}}
 
 
@@ -52,7 +56,11 @@ def grade(state: QueryState) -> dict:
         for doc, score in top_k_chunks:                       # log while you calibrate
             print(f"RERANK {score:.4f} {doc.id}")
 
-        return {"chunks": [d for d, _ in top_k_chunks],
+        chunks = [d for d, _ in top_k_chunks]
+        if CONFIG["retrieval"].get("neighbours", 0):
+            chunks = add_neighbours(chunks)     # after reranking: stitch list continuations
+
+        return {"chunks": chunks,
                 #"rerank_scores": [float(s) for _, s in top_k_chunks],
                 "relevant": True,                       # keep True until rewrite exists
                 "timings": {"grade": time.perf_counter() - start}}
@@ -76,6 +84,87 @@ def strip_space(s):
     s = re.sub(r"(?<!\d)\.|\.(?!\d)", " ", s)      # 4. full stops -> space, but keep decimals like 5.0
     return re.sub(r"\s+", " ", s).strip()          # 5. collapse spaces
 
+
+NUMBER = re.compile(r"\d+(?:\.\d+)?")
+# A list label at the start of a quote, after strip_space: "2 ", "a 1 ", "a 2 3 ", "iv ".
+LIST_MARKER = re.compile(r"^(?:(?:[a-z]|\d{1,2}|[ivx]{1,4}) ){1,3}(?=[a-z])")
+# Words that must never fall in a skipped stretch: leaving them out can flip the meaning.
+GUARD_WORDS = {"not", "no", "never", "except", "unless", "without", "nor", "only", "neither"}
+MAX_GAPS = 2         # skipped stretches allowed in a gapped match
+MAX_GAP_WORDS = 8    # longest skipped stretch, in words
+MIN_PIECE_WORDS = 3  # each matched piece is at least this long (no stitching of single words)
+
+
+def gapped_match(quote: str, text: str) -> bool:
+    """True if every word of the quote appears in order in the text with at most MAX_GAPS
+    short skipped stretches, none of them containing a GUARD_WORD. The quote may leave
+    text out ("(banks, non-banks and LGUs)") but cannot add or change a word."""
+    q, t = quote.split(), text.split()
+    blocks = [b for b in difflib.SequenceMatcher(None, q, t, autojunk=False).get_matching_blocks() if b.size]
+    if sum(b.size for b in blocks) != len(q) or any(b.size < MIN_PIECE_WORDS for b in blocks):
+        return False
+    gaps = [t[a.b + a.size:b.b] for a, b in itertools.pairwise(blocks)]
+    return (all(a.a + a.size == b.a for a, b in itertools.pairwise(blocks))   # quote itself has no holes
+            and len([g for g in gaps if g]) <= MAX_GAPS
+            and all(len(g) <= MAX_GAP_WORDS and not GUARD_WORDS & set(g) for g in gaps))
+
+
+def match_quote(quote: str, chunks) -> tuple:
+    """-> (chunk, how) for the first chunk that supports the quote, else (None, None).
+    quote is already strip_space()d. citations.match in config.yaml: "strict" = exact
+    substring only (R21 and earlier); "loose" also tries, in order:
+      marker  a leading list label removed ("2 standard risk..." vs "1 standard risk...")
+      spaces  spaces ignored ("package rate" vs OCR'd "packagerate")
+      gapped  short omissions (see gapped_match)
+    Loose matches must not add numbers: every number in the quote is in the chunk."""
+    texts = [(c, strip_space(c.page_content)) for c in chunks]
+    for c, text in texts:
+        if quote in text:
+            return c, "exact"
+    if CONFIG.get("citations", {}).get("match", "strict") != "loose":
+        return None, None
+
+    body = LIST_MARKER.sub("", quote)
+    if len(body) < 20:   # too little left to tell where it came from
+        return None, None
+    for c, text in texts:
+        if not set(NUMBER.findall(body)) <= set(NUMBER.findall(text)):
+            continue
+        if body in text:
+            return c, "marker"
+        if body.replace(" ", "") in text.replace(" ", ""):
+            return c, "spaces"
+        if gapped_match(body, text):
+            return c, "gapped"
+    return None, None
+
+
+def drop_reason(quote: str, chunks) -> str:
+    """Diagnostic only, for a quote that failed the exact match: the closest retrieved chunk,
+    how much of the quote it covers, and a likely cause. Does not change what is accepted.
+
+    coverage = share of the quote's characters found in order in the chunk (difflib).
+    """
+    best_id, best_cov, best_text = None, 0.0, ""
+    for chunk in chunks:
+        text = strip_space(chunk.page_content)
+        m = difflib.SequenceMatcher(None, quote, text, autojunk=False)
+        cov = sum(b.size for b in m.get_matching_blocks()) / len(quote)
+        if cov > best_cov:
+            best_id, best_cov, best_text = chunk.id, cov, text
+    missing_numbers = sorted(set(re.findall(r"\d+(?:\.\d+)?", quote)) - set(re.findall(r"\d+(?:\.\d+)?", best_text)))
+    if best_cov >= 0.999 and not missing_numbers:
+        cause = "quote has holes: model left text out or changed a label"
+    elif best_cov >= 0.9 and not missing_numbers:
+        cause = "near match: chunk text likely damaged (OCR)"
+    elif best_cov >= 0.9:
+        cause = f"near match but numbers differ {missing_numbers}"
+    elif best_cov >= 0.6:
+        cause = "partial: model paraphrased, merged or filled in text"
+    else:
+        cause = "not in retrieved chunks"
+    return f"best={best_id} coverage={best_cov:.3f} -> {cause}"
+
 def generate(state: QueryState) -> dict:
     start = time.perf_counter()
     llm = get_llm().with_structured_output(Answer)
@@ -91,7 +180,7 @@ def generate(state: QueryState) -> dict:
 
                 Rules:
                 1. If the excerpts contain the answer to the question, write the answer and add at least one citation
-                which includes source and page exactly as in the excerpt label, and a quote copied word for word.
+                which includes source and page exactly as in the excerpt label, and a quote copied word for word. The quote must include the sentence that states the answer; don't skip text in the middle of a quote.
                 2. If the excerpts do not provide any answer to the question, say so in the answer, and return citations as an empty list.
                 """
 
@@ -106,6 +195,7 @@ def generate(state: QueryState) -> dict:
     # compose the citations list
     citations_list = []
 
+    print("RAW ANSWER", ans["answer"])
     print("RAW", ans["citations"])
     for citation in ans["citations"]:
         quote = strip_space(citation["quote"])
@@ -113,11 +203,9 @@ def generate(state: QueryState) -> dict:
         if not quote:
             continue
 
-        match = None
-        for chunk in state["chunks"]:
-            if quote in strip_space(chunk.page_content):
-                match = chunk
-                break          # stop at the first match
+        match, how = match_quote(quote, state["chunks"])
+        if how and how != "exact":
+            print(f"LOOSE MATCH {how} {match.id}")
 
         if match:
             citations_list.append({"source": match.metadata["source"],
@@ -125,6 +213,7 @@ def generate(state: QueryState) -> dict:
                                     "quote": citation["quote"]})
         else:
             print("dropped", citation)
+            print("DROP REASON", drop_reason(quote, state["chunks"]))
 
     ans["citations"] = citations_list
 
@@ -187,16 +276,17 @@ def check_grounded(state: QueryState) -> dict:
 def fallback(state: QueryState) -> dict:
     start = time.perf_counter()
 
-    print("refusal reached!")
     # fallback answer when grounded flag is false, i.e., there's inconsistency with
     # answers from llm.
 
-    refusal = state["answer"] # TODO REMOVE
-    # TURN OFF for now to catch defects
-    # refusal = {
-    #     "answer": "Not enough information in the provided documents to answer this question.",
-    #     "citations": [],
-    #     "found": False,
-    # }
+    print("refusal reached!")
 
-    return {"answer": refusal, "timings": {"fallback": time.perf_counter() - start}}  # stub
+    # refusal = state["answer"] # TODO REMOVE
+    # Comment code below to catch defects
+    refusal = {
+        "answer": "Not enough information in the provided documents to answer this question.",
+        "citations": [],
+        "found": False,
+    }
+
+    return {"answer": refusal, "timings": {"fallback": time.perf_counter() - start}}

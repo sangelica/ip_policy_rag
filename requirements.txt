@@ -5,6 +5,8 @@ langchain-chroma
 langgraph
 chromadb
 pymupdf
+docling                                  # ingest.parser: hybrid (scanned PDFs)
+ocrmac; sys_platform == "darwin"         # macOS Vision OCR engine for docling
 pydantic
 pyyaml
 python-dotenv

@@ -129,6 +129,75 @@ def hybrid_search(query: str, ret_k: int) -> list[Document]:
     return [docs_by_id[i] for i in order[:ret_k]]
 
 
+# A chunk body that starts with a list label continues the list of the chunk before it:
+# "b. Late filing.", "2. ...", "iv) ...", "(c) ...".
+LIST_START = re.compile(r"^\(?(?:[a-z]|\d{1,2}|[ivx]{1,4})[.)]\s", re.IGNORECASE)
+MIN_OVERLAP = 10   # shorter shared text is a coincidence, not the splitter's overlap
+
+
+def split_header(text: str) -> tuple[str, str]:
+    """'<header>\\n\\n<body>' -> (header, body). Every chunk starts with its circular's
+    header (see chunk_header in src/ingest.py)."""
+    header, _, body = text.partition("\n\n")
+    return header, body
+
+
+def next_chunk_id(chunk_id: str) -> str | None:
+    """'PC2026-0019-p11-c0' -> 'PC2026-0019-p11-c1'. None for table chunks (-t)."""
+    m = re.fullmatch(r"(.+-p\d+-c)(\d+)", chunk_id)
+    return f"{m.group(1)}{int(m.group(2)) + 1}" if m else None
+
+
+def stitch(first: str, second: str) -> str:
+    """Join two neighbouring chunks into one excerpt: the second chunk loses its header
+    and the text it repeats from the end of the first (the splitter's chunk_overlap)."""
+    _, body = split_header(second)
+    for k in range(min(len(first), len(body)), MIN_OVERLAP - 1, -1):
+        if first.endswith(body[:k]):
+            return first + body[k:]
+    return f"{first}\n\n{body}"
+
+
+def add_neighbours(docs: list[Document]) -> list[Document]:
+    """Stitch the next chunk on the same page onto each chunk when it carries on a list.
+
+    The splitter can cut a list in two (R23 Q36: items a-b in p11-c0, c-d in p11-c1), and
+    the quote check matches one chunk at a time, so a quote of the whole list fails unless
+    both halves are one excerpt. Only one step (no chains); tables are skipped; the two
+    headers must be identical. A neighbour that was already among docs is merged and its
+    own entry removed. retrieval.neighbours in config.yaml: 0 = off, 1 = on.
+
+    Args:
+        docs: The chunks going to the LLM, best first.
+
+    Returns:
+        The same chunks in the same order, some stitched, some removed.
+    """
+    wanted = {d.id: next_chunk_id(d.id) for d in docs}
+    ids = [n for n in wanted.values() if n]
+    if not ids:                              # only table chunks: nothing to stitch (Chroma rejects [])
+        return docs
+    found = get_vector_store().get(ids=ids)
+    neighbours = dict(zip(found["ids"], found["documents"]))
+
+    out, merged, grown = [], set(), set()   # grown = ids that had a neighbour stitched on
+    for doc in docs:
+        if doc.id in merged:                # already stitched onto the chunk before it
+            continue
+        nid = wanted[doc.id]
+        text = neighbours.get(nid)
+        if (text and nid not in grown       # one step only: never stitch a stitched chunk
+                and LIST_START.match(split_header(text)[1])
+                and split_header(text)[0] == split_header(doc.page_content)[0]):
+            print(f"NEIGHBOUR {doc.id} + {nid}")
+            doc = Document(id=doc.id, page_content=stitch(doc.page_content, text), metadata=doc.metadata)
+            merged.add(nid)
+            grown.add(doc.id)
+        out.append(doc)
+    # a neighbour ranked above its chunk was added on its own before being stitched: drop it
+    return [d for d in out if d.id not in merged]
+
+
 def search(query, k=4):
     """Print the top k vector-search chunks with their distance scores (manual check).
 

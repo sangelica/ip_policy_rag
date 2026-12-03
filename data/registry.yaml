@@ -1,0 +1,58 @@
+# Document registry: one entry per PDF in data/raw/, written by hand.
+# The PDFs' own OCR'd titles are too garbled to extract reliably, so titles live here.
+# Used by src/ingest.py to add a context header to every chunk and to fill chunk metadata.
+#
+#   type:        PC = PhilHealth Circular, PA = PhilHealth Advisory
+#   year/number: integers, from the file name and the issuance; check against the PDF when
+#                adding a file. The header shows them as "PC 2026-0002" (number zero-padded).
+#   short_title: goes into every chunk's header, so keep it short (it uses chunk_size budget)
+#   title:       full subject line, stored in metadata only
+
+PA2025-0002.pdf:
+  type: PA
+  year: 2025
+  number: 2
+  short_title: Premium Contribution for Direct Contributors, CY 2025
+  title: Premium Contribution for All Direct Contributors for CY 2025
+
+PC2024-0013.pdf:
+  type: PC
+  year: 2024
+  number: 13
+  short_title: PhilHealth Konsulta Benefit Package (Enhancement)
+  title: Enhancement of the PhilHealth Konsulta Benefit Package
+
+PC2026-0002.pdf:
+  type: PC
+  year: 2026
+  number: 2
+  short_title: PhilHealth GAMOT Supplemental Guidelines (Temporary Deactivation)
+  title: Supplemental Guidelines for the Nationwide Implementation of PhilHealth Guaranteed and Accessible Medications for Outpatient Treatment (PhilHealth GAMOT)
+
+PC2026-0019.pdf:
+  type: PC
+  year: 2026
+  number: 19
+  short_title: Z Benefits Package for Kidney Transplantation (Revision 1)
+  title: Z Benefits Package for Kidney Transplantation (Revision 1)
+
+PC2026-0020.pdf:
+  type: PC
+  year: 2026
+  number: 20
+  short_title: Z Benefits Package for Open Heart Surgeries (Revision 1)
+  title: Z Benefits Package for Open Heart Surgeries (Revision 1)
+
+PC2026-0021.pdf:
+  type: PC
+  year: 2026
+  number: 21
+  short_title: Payment Validation of Premiums by Accredited Collecting Agents (Revision 1)
+  title: Payment Validation of Premium Contributions Received by Accredited Collecting Agents (ACAs) Using the Over-the-Counter and Online Collection Schemes (Revision 1)
+
+PC2026-0022.pdf:
+  type: PC
+  year: 2026
+  number: 22
+  short_title: PhilHealth GAMOT Nationwide Implementation (Revision 1)
+  title: Nationwide Implementation of PhilHealth Guaranteed and Accessible Medications for Outpatient Treatment (PhilHealth GAMOT) (Revision 1)
