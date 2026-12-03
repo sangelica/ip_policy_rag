@@ -34,6 +34,19 @@ It's built **skeleton first**: a thin end-to-end pipeline came first, then piece
 
 ## Latest results
 
+<table>
+  <tr>
+    <td width="50%"><img src="docs/demo-answer.gif" alt="The assistant answers that PhilHealth GAMOT covers up to P20,000 of outpatient medicines a year, citing PC 2026-0022 page 22 in a green box"></td>
+    <td width="50%"><img src="docs/demo-refusal.gif" alt="The assistant replies 'No supported answer' in a yellow box when asked for a per-prescription dispensing fee that the circulars don't define"></td>
+  </tr>
+  <tr>
+    <td><b>Cited answer.</b> The quote is checked against the retrieved text before it is shown.</td>
+    <td><b>Refusal.</b> The circulars set no per-prescription dispensing fee, so the assistant says so instead of guessing.</td>
+  </tr>
+</table>
+
+Waits are shortened in these recordings; a real answer takes 12–35 s on a laptop.
+
 **Full golden set** (68 questions, 6 documents, 218 pages):
 
 | Run | Main change | Passed | hit@4 | Rank 1 | MRR | Refusals | Avg time |
