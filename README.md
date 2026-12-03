@@ -86,9 +86,9 @@ graph TD;
 	check_grounded -.->|"grounded"| __end__;
 	check_grounded -.->|"inconsistent"| fallback;
 	fallback --> __end__;
-	classDef default fill:#f2f0ff,line-height:1.2
-	classDef first fill-opacity:0
-	classDef last fill:#bfb6fc
+	classDef default fill:#e8e4ff,stroke:#534AB7,stroke-width:1.5px,color:#1e1a3d,line-height:1.2
+	classDef first fill-opacity:0,stroke:#7F77DD,stroke-width:1.5px
+	classDef last fill:#bfb6fc,stroke:#534AB7,stroke-width:1.5px,color:#1e1a3d
 	class __start__ first
 	class __end__ last
 ```
