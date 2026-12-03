@@ -109,6 +109,16 @@ def gapped_match(quote: str, text: str) -> bool:
             and all(len(g) <= MAX_GAP_WORDS and not GUARD_WORDS & set(g) for g in gaps))
 
 
+def cited_page(quote: str, chunk) -> int:
+    """The page to cite for a quote matched in this chunk. Normally the chunk's page; but if
+    the quote lies entirely inside the lead-in copied in at ingest (metadata lead_in), the
+    page that lead-in is printed on, which can be the page before. quote is strip_space()d."""
+    lead = strip_space(chunk.metadata.get("lead_in", ""))
+    if lead and (quote in lead or LIST_MARKER.sub("", quote) in lead):
+        return chunk.metadata.get("lead_in_page") or chunk.metadata["page"]
+    return chunk.metadata["page"]
+
+
 def match_quote(quote: str, chunks) -> tuple:
     """-> (chunk, how) for the first chunk that supports the quote, else (None, None).
     quote is already strip_space()d. citations.match in config.yaml: "strict" = exact
@@ -116,6 +126,7 @@ def match_quote(quote: str, chunks) -> tuple:
       marker  a leading list label removed ("2 standard risk..." vs "1 standard risk...")
       spaces  spaces ignored ("package rate" vs OCR'd "packagerate")
       gapped  short omissions (see gapped_match)
+      ocr     OCR-damaged chunk text, if citations.ocr_tolerant is true (see ocr_tolerant_match)
     Loose matches must not add numbers: every number in the quote is in the chunk."""
     texts = [(c, strip_space(c.page_content)) for c in chunks]
     for c, text in texts:
@@ -136,7 +147,59 @@ def match_quote(quote: str, chunks) -> tuple:
             return c, "spaces"
         if gapped_match(body, text):
             return c, "gapped"
+    if CONFIG.get("citations", {}).get("ocr_tolerant", False):
+        for c, text in texts:
+            if ocr_tolerant_match(quote, text):
+                return c, "ocr"
     return None, None
+
+
+OCR_MIN_COVERAGE = 0.95   # share of the quote's characters found, in order, in the passage
+OCR_MAX_LENGTH_DIFF = 0.10   # passage length within 10% of the quote's
+OCR_MIN_CHARS = 40        # shorter quotes are too easy to near-match by chance
+OCR_MIN_BLOCK = 4         # ignore stray 1-3 character matches when lining the quote up
+
+
+def ocr_tolerant_match(quote: str, text: str) -> str | None:
+    """The passage of text (both strip_space()d) that the quote is a slightly damaged copy
+    of, else None. For chunks whose OCR lost or changed a few letters: R21-R25 Q5, quote
+    "delayed beyond sixty (60) calendar days" vs chunk "delayed beyon ixty (60) calendar days".
+    Accepted only if: the quote is at least OCR_MIN_CHARS long; the passage covers at
+    least OCR_MIN_COVERAGE of it; the two lengths differ by at most OCR_MAX_LENGTH_DIFF;
+    every number in the quote is in the passage; and both have the same GUARD_WORDS."""
+    if len(quote) < OCR_MIN_CHARS:
+        return None
+    blocks = [b for b in difflib.SequenceMatcher(None, quote, text, autojunk=False).get_matching_blocks()
+              if b.size >= OCR_MIN_BLOCK]
+    if not blocks or sum(b.size for b in blocks) / len(quote) < OCR_MIN_COVERAGE:
+        return None
+    start, end = blocks[0].b, blocks[-1].b + blocks[-1].size
+    while start < end and text[start] == " ":     # a match can begin or end on a space
+        start += 1
+    while end > start and text[end - 1] == " ":
+        end -= 1
+    # widen to whole words, so a passage never starts or ends inside a word
+    while start > 0 and text[start - 1] != " ":
+        start -= 1
+    while end < len(text) and text[end] != " ":
+        end += 1
+    passage = text[start:end]
+    if abs(len(passage) - len(quote)) > OCR_MAX_LENGTH_DIFF * len(quote):
+        return None
+    if not set(NUMBER.findall(quote)) <= set(NUMBER.findall(passage)):
+        return None
+    if GUARD_WORDS & set(quote.split()) != GUARD_WORDS & set(passage.split()):
+        return None
+    return passage
+
+
+def original_span(passage: str, original: str) -> str:
+    """The chunk's own text for a strip_space()d passage, so an OCR-tolerant citation quotes
+    exactly what is in the index. Words are matched in order with any punctuation or
+    spacing between them; falls back to the normalised passage if that fails."""
+    words = [re.escape(w).replace("0", "[0o]") for w in passage.split()]
+    m = re.search(r"[^\w%]+".join(words), original, re.IGNORECASE)
+    return m.group(0) if m else passage
 
 
 def drop_reason(quote: str, chunks) -> str:
@@ -207,10 +270,18 @@ def generate(state: QueryState) -> dict:
         if how and how != "exact":
             print(f"LOOSE MATCH {how} {match.id}")
 
+        cited_quote = citation["quote"]
+        if how == "ocr":
+            # cite the chunk's own text (OCR damage and all), not the model's cleaner copy
+            cited_quote = original_span(ocr_tolerant_match(quote, strip_space(match.page_content)),
+                                        match.page_content)
+            quote = strip_space(cited_quote)
+            print(f"OCR TOLERANT model: {citation['quote']!r}\n             chunk: {cited_quote!r}")
+
         if match:
             citations_list.append({"source": match.metadata["source"],
-                                    "page": match.metadata["page"],
-                                    "quote": citation["quote"]})
+                                    "page": cited_page(quote, match),
+                                    "quote": cited_quote})
         else:
             print("dropped", citation)
             print("DROP REASON", drop_reason(quote, state["chunks"]))

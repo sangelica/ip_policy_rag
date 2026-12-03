@@ -232,6 +232,92 @@ def make_splitter(chunk_size: int) -> RecursiveCharacterTextSplitter:
     )
 
 
+# ---------------------------------------------------------------------------------------
+# Lead-ins: a list split across chunks leaves its later items without the sentence that
+# introduces them. R24 Q8: p4-c4 starts "b. Coordination ... c. ... within seven (7)
+# calendar days", and the words the question uses ("PhilHealth Regional Office", "written
+# notice") are only in the lead-in "3. Upon receiving the written notice ... the concerned
+# PhilHealth Regional Office (PRO) shall ... including but not limited to:" in p4-c3.
+# With ingest.lead_in: true, a chunk that starts inside a list gets that lead-in copied in
+# as its first paragraph (after the header), and metadata lead_in / lead_in_page record it.
+# ---------------------------------------------------------------------------------------
+# List label at the start of a paragraph, by kind: "a.2.1." / "a.1." (sub), "3." (num),
+# "iv." (roman, 2+ letters), "c." (letter), "G." (upper: usually a section heading).
+ITEM_KINDS = [
+    ("sub2", re.compile(r"^[a-z]\.\d+\.\d+\.?\s")),
+    ("sub1", re.compile(r"^[a-z]\.\d+\.?\s")),
+    ("num", re.compile(r"^\(?\d{1,2}[.)]\s")),
+    ("roman", re.compile(r"^\(?(?:ii|iii|iv|vi|vii|viii|ix|xi)[.)]\s")),
+    ("letter", re.compile(r"^\(?[a-z][.)]\s")),
+    ("upper", re.compile(r"^[A-Z][.)]\s")),
+]
+# Paragraph boundaries inside a chunk body: blank lines, and before a list label that
+# follows a space (the PyMuPDF path joins single line breaks, so items can share a paragraph).
+PARAGRAPH_SPLIT = re.compile(r"\n\n+|\s(?=(?:[a-z]\.\d+(?:\.\d+)?\.?|\d{1,2}\.|[a-z]\.)\s)")
+
+
+def item_kind(paragraph: str) -> str | None:
+    """'b. Late filing.' -> 'letter'; '3. Upon ...' -> 'num'; plain text -> None."""
+    return next((kind for kind, pattern in ITEM_KINDS if pattern.match(paragraph)), None)
+
+
+class LeadIns:
+    """Tracks open lists through one document, chunk by chunk, across pages.
+
+    A paragraph ending in ':' opens a list: it becomes a lead-in. The first item after it
+    fixes the list's item kind ('3. ...:' -> 'a.', 'b.'). The list stays open for its own
+    items (and anything nested inside them) and closes at a sibling of the lead-in ('4.'
+    after '3. ...:'), at an item of an unrelated kind, or at a plain paragraph.
+    """
+
+    def __init__(self):
+        self.stack = []   # open lists, innermost last: [lead text, lead kind, item kind, page]
+
+    def _place(self, kind: str | None, stack: list) -> list:
+        """The stack after a paragraph of this kind: closed lists popped off."""
+        if kind is None:
+            return []
+        stack = list(stack)
+        while stack:
+            _, lead_kind, child_kind, _ = stack[-1]
+            if kind == lead_kind:           # sibling of the lead-in: its list is closed
+                stack.pop()
+                continue
+            if child_kind is None:          # first item of this list fixes the item kind
+                stack[-1] = stack[-1][:2] + [kind, stack[-1][3]]
+                break
+            if kind == child_kind:          # another item of the innermost open list
+                break
+            stack.pop()                     # sibling of the lead-in, or unrelated: list closed
+        return stack
+
+    def read(self, body: str, page: int) -> tuple[str, int]:
+        """Process one chunk body in order. Returns (lead-in, its page) to copy into this
+        chunk, or ("", 0): the parent lead-in of the chunk's first paragraph, if that
+        paragraph is a list item inside an open list and the lead-in isn't already there."""
+        paragraphs = [p.strip() for p in PARAGRAPH_SPLIT.split(body) if p and p.strip()]
+        lead = ("", 0)
+        if paragraphs and (kind := item_kind(paragraphs[0])):
+            stack = self._place(kind, self.stack)
+            if stack and stack[-1][0] not in body:
+                lead = (stack[-1][0], stack[-1][3])
+        for p in paragraphs:                # then update the state with the whole chunk
+            self.stack = self._place(item_kind(p), self.stack)
+            if p.endswith(":") and not any(s[0] == p for s in self.stack):
+                self.stack.append([p, item_kind(p), None, page])
+        return lead
+
+
+def with_lead_ins(bodies: list[str], page: int, leads: LeadIns | None) -> list[tuple[str, str, int]]:
+    """[(text, lead_in, lead_in_page)] for one page's chunk bodies, the lead-in (if any)
+    copied in as the first paragraph. leads=None (ingest.lead_in off): bodies unchanged."""
+    out = []
+    for body in bodies:
+        lead, lead_page = leads.read(body, page) if leads else ("", 0)
+        out.append((f"{lead}\n\n{body}" if lead else body, lead, lead_page))
+    return out
+
+
 """ Ingest pdf file"""
 def ingest(vector_store: Chroma, file=FILE):
     cache_dir = OCR_DIR / Path(file).stem          # data/ocr/PC2024-0013/
@@ -241,6 +327,7 @@ def ingest(vector_store: Chroma, file=FILE):
         print(f"warning: {file_name} is not in {REGISTRY_PATH.name}; header uses the file name")
     annex = ""                                     # current annex label, carried across pages
     stem = Path(file).stem
+    leads = LeadIns() if CONFIG["ingest"].get("lead_in", False) else None   # open lists, across pages
 
     # ingest.parser: hybrid sends scanned PDFs through docling (prose from Vision OCR, tables
     # from the text layer, see src/docling_parser.py); digital PDFs always use PyMuPDF.
@@ -270,26 +357,28 @@ def ingest(vector_store: Chroma, file=FILE):
             header = chunk_header(file_name, annex)
             body_size = max(200, CONFIG["ingest"]["chunk_size"] - len(header) - 2)   # 2 = "\n\n"
 
-            chunks = []   # (chunk id, text, content_type)
+            chunks = []   # (chunk id, text, content_type, lead_in, lead_in_page)
             if use_docling:
                 prose, tables = parsed.get(page, ("", []))
                 # docling items are already whole paragraphs: no line-break clean-up needed
                 prose = expand_abbreviations(fix_numbers(prose))
-                chunks += [(f"{stem}-p{page}-c{i}", f"{header}\n\n{c}", "text")
-                           for i, c in enumerate(make_splitter(body_size).split_text(prose))]
+                bodies = with_lead_ins(make_splitter(body_size).split_text(prose), page, leads)
+                chunks += [(f"{stem}-p{page}-c{i}", f"{header}\n\n{c}", "text", lead, lead_page)
+                           for i, (c, lead, lead_page) in enumerate(bodies)]
                 # tables: whole rows only, each chunk starts with header + table heading/caption
                 table_texts = []
                 for prefix, rows in tables:
                     rows = [expand_abbreviations(fix_numbers(r)) for r in rows]
                     start = f"{header}\n\n{prefix}" if prefix else f"{header}\n"
                     table_texts += pack_rows(start, rows, CONFIG["ingest"]["chunk_size"])
-                chunks += [(f"{stem}-p{page}-t{j}", t, "table") for j, t in enumerate(table_texts)]
+                chunks += [(f"{stem}-p{page}-t{j}", t, "table", "", 0) for j, t in enumerate(table_texts)]
             else:
                 text = re.sub(r"[ \t]*\n[ \t]*\n\s*", "\n\n", text)   # 1. tidy paragraph breaks to exactly "\n\n"
                 text = re.sub(r"(?<!\n)\n(?!\n)", " ", text)          # 2. single newline → space
                 text = expand_abbreviations(text)                     # 3. "PRO" / full form → "Full Form (PRO)"
-                chunks += [(f"{stem}-p{page}-c{i}", f"{header}\n\n{c}", "text")
-                           for i, c in enumerate(make_splitter(body_size).split_text(text))]
+                bodies = with_lead_ins(make_splitter(body_size).split_text(text), page, leads)
+                chunks += [(f"{stem}-p{page}-c{i}", f"{header}\n\n{c}", "text", lead, lead_page)
+                           for i, (c, lead, lead_page) in enumerate(bodies)]
 
             if not chunks:
                 print(f"skipped page {page}: no chunks")
@@ -297,7 +386,7 @@ def ingest(vector_store: Chroma, file=FILE):
 
             docs = []
             ids = []
-            for i, (chunk_id, chunk, content_type) in enumerate(chunks):
+            for i, (chunk_id, chunk, content_type, lead, lead_page) in enumerate(chunks):
 
                 print("==============")
                 print(chunk)
@@ -316,6 +405,8 @@ def ingest(vector_store: Chroma, file=FILE):
                 metadata["circular_number"] = reg.get("number", 0)   # e.g. 19
                 metadata["title"] = reg.get("title", "")
                 metadata["annex"] = annex                            # e.g. "Annex A.2: GAMOT Fixed Fee Schedule"
+                metadata["lead_in"] = lead              # copied-in list lead-in ("" if none)
+                metadata["lead_in_page"] = lead_page    # page the lead-in is printed on (0 if none)
                 doc = Document(page_content = chunk, metadata=metadata)
                 ids.append(chunk_id)
                 docs.append(doc)

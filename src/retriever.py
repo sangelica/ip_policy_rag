@@ -148,10 +148,20 @@ def next_chunk_id(chunk_id: str) -> str | None:
     return f"{m.group(1)}{int(m.group(2)) + 1}" if m else None
 
 
-def stitch(first: str, second: str) -> str:
-    """Join two neighbouring chunks into one excerpt: the second chunk loses its header
-    and the text it repeats from the end of the first (the splitter's chunk_overlap)."""
-    _, body = split_header(second)
+def own_body(text: str, lead_in: str = "") -> str:
+    """The chunk's own text: header removed, and the lead-in copied in at ingest
+    (metadata lead_in, ingest.lead_in) removed, since the chunk before it already has it."""
+    body = split_header(text)[1]
+    if lead_in and body.startswith(lead_in):
+        body = body[len(lead_in):].lstrip("\n")
+    return body
+
+
+def stitch(first: str, second: str, second_lead_in: str = "") -> str:
+    """Join two neighbouring chunks into one excerpt: the second chunk loses its header,
+    its copied lead-in, and the text it repeats from the end of the first (the splitter's
+    chunk_overlap)."""
+    body = own_body(second, second_lead_in)
     for k in range(min(len(first), len(body)), MIN_OVERLAP - 1, -1):
         if first.endswith(body[:k]):
             return first + body[k:]
@@ -178,19 +188,21 @@ def add_neighbours(docs: list[Document]) -> list[Document]:
     if not ids:                              # only table chunks: nothing to stitch (Chroma rejects [])
         return docs
     found = get_vector_store().get(ids=ids)
-    neighbours = dict(zip(found["ids"], found["documents"]))
+    neighbours = {i: (t, (m or {}).get("lead_in", ""))
+                  for i, t, m in zip(found["ids"], found["documents"], found["metadatas"])}
 
     out, merged, grown = [], set(), set()   # grown = ids that had a neighbour stitched on
     for doc in docs:
         if doc.id in merged:                # already stitched onto the chunk before it
             continue
         nid = wanted[doc.id]
-        text = neighbours.get(nid)
+        text, lead_in = neighbours.get(nid, (None, ""))
         if (text and nid not in grown       # one step only: never stitch a stitched chunk
-                and LIST_START.match(split_header(text)[1])
+                and LIST_START.match(own_body(text, lead_in))
                 and split_header(text)[0] == split_header(doc.page_content)[0]):
             print(f"NEIGHBOUR {doc.id} + {nid}")
-            doc = Document(id=doc.id, page_content=stitch(doc.page_content, text), metadata=doc.metadata)
+            doc = Document(id=doc.id, page_content=stitch(doc.page_content, text, lead_in),
+                           metadata=doc.metadata)
             merged.add(nid)
             grown.add(doc.id)
         out.append(doc)

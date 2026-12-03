@@ -19,6 +19,8 @@ ingest:
   chunk_size: 700            # experimenting (was 200); record results in LEARNING_LOG
   chunk_overlap: 100          # skeleton: fixed chunks; upgrade 1 adds overlap
   list_aware_split: true
+  lead_in: true             # copy a list's lead-in ("...the following:") into chunks that start
+                            # mid-list; false = R24 chunks. Re-ingest after changing. See LeadIns in src/ingest.py
   parser: hybrid           # pymupdf | hybrid. hybrid: scanned PDFs go through docling (prose from
                             # macOS Vision OCR, tables from the PDF's own text layer); digital PDFs
                             # always use pymupdf. See scripts/compare_parsers.py, compare_tables.py
@@ -38,6 +40,8 @@ ingest:
 citations:
   match: loose          # strict = exact substring only (R21 and earlier) | loose = also list marker,
                         # spaces and short omissions; see match_quote in src/nodes.py
+  ocr_tolerant: true    # loose only: also accept a quote of OCR-damaged chunk text (>= 95% match,
+                        # same numbers and guard words); false = R25 and earlier. See ocr_tolerant_match
 
 graph:
   max_retries: 1

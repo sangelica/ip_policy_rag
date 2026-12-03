@@ -1,3 +1,42 @@
+
+## 2026-12-03 — R26: lead-in chunks + OCR-tolerant quote matching (68 / 68)
+
+**Files:** `eval/output/2026-12-03/summary_1719.json` (log `r26.txt`, readable report `r26_readable.md`). First R26 run: `summary_1409.json` (same result, before the `repair` → `ocr_tolerant` rename). Baseline R24: `summary_0933.json`.
+**Settings:** Ollama (qwen2.5:7b), hybrid retrieval, chunk 700/100, `candidates_k` 10, `fused_k` 10, reranker on (bge-reranker-base), `top_k` 4, `max_retries` 1, `citations.match: loose`, `retrieval.neighbours: 1`. **New:** `ingest.lead_in: true` (re-ingested), `citations.ocr_tolerant: true`. Golden set v2.1: 68 questions (10 unanswerable).
+
+### Headline metrics
+
+| Metric | R24 (0933) | R26 (1409) | R26 rerun (1719) |
+|---|---|---|---|
+| Passed | 66 / 68 | **68 / 68** | **68 / 68** |
+| Failed | Q5, Q8 | none | none |
+| hit@4 | 1.000 | 1.000 | 1.000 |
+| rank1_rate | 0.897 | 0.897 | 0.897 |
+| mrr@4 | 0.945 | 0.948 | 0.948 |
+| refusal_accuracy | 1.000 | 1.000 | 1.000 |
+| false_refusals | 2 | **0** | **0** |
+| fallbacks | 1 | **0** | **0** |
+| rewrites | 11 | 10 | 10 |
+| avg / max total (s) | 25.0 / 38.2 | 26.7 / 53.9 | 36.9 / 71.2 |
+| avg generate (s) | 22.3 | 24.2 | 33.6 |
+
+### What's good
+- **Q8 fixed by the lead-in.** The answer chunk 0002 p4-c4 starts at "b. Coordination…", so the words the question uses were only in the lead-in in p4-c3. With the lead-in copied in ("3. Upon receiving the written notice… the concerned PhilHealth Regional Office (PRO) shall…"), p4-c4 went from vector rank 16 / BM25 rank 10 (not in the fused 10) to vector 1, BM25 3, reranker 1st. No `candidates_k: 20` needed, so R23's distractor problem (Q18, Q36) does not come back.
+- **Q5 fixed by OCR-tolerant matching.** The model's quote "…delayed beyond sixty (60) calendar days…" was dropped in every run since R21 because chunk p3-c0 reads "beyon ixty". Accepted now (coverage ≈ 0.98, "60" in both, no guard words), citing the chunk's own text on page 3.
+- **The new levels are narrow.** Across the run there were 3 loose matches: `ocr` (Q5), `gapped` (0021 p5-c1) and `spaces` (0020 p10-t1); the last two were already accepted in R22–R24. One quote was still dropped (Q6, a quote with a hole); Q6 passed on its other citation.
+- **All 10 unanswerable questions refused; no false refusals, no fallbacks.** 45 of 630 text chunks got a lead-in (avg 154 chars, max 482); stitching fired 108 times.
+
+### What to look at
+1. **Latency.** Generate time rose from 22.3 s (R24) to 24.2 s (R26), probably from the longer chunks with lead-ins. The rerun with identical code took 33.6 s, so most of that jump is machine load, not the change. Compare several runs before drawing conclusions about speed.
+2. **Rank-1 misses, unchanged since R24:** Q18, Q20, Q22, Q36, Q48, Q57 have an expected page at rank 2. All pass.
+3. **OCR-tolerant matching is validated on one real case.** An offline test on 6 other OCR-damaged passages (edge cuts found by `scripts/ocr_loss_check.py`) accepted clean quotes for 5. The 6th (0022 p27-c2) was wrongly rejected: a stray 5-character match earlier in the chunk stretched the passage past the length limit. Not fixed yet.
+4. **Answers the eval can't grade.** Q40 adds "PHP 614,000 for the closure with severe pulmonary stenosis" (from the next table row) to the correct 498,000; earlier, Q36 read "shall not affect" as a denial ground. Answer-contains checks pass these; an LLM-as-judge check would catch them.
+5. **10 rewrites, all on unanswerable questions,** where they can't help (same as R14).
+
+
+---
+
+
 # Results analysis
 
 A dated journal of eval-run analyses: what the numbers say, what is behind them, and what to do next.
@@ -60,4 +99,3 @@ Each entry covers one run (or a small set of runs). Raw logs and `summary_*.json
 
    Questions with a rewrite averaged 25.5 s, against 19.0 s without.
 3. **Latency went up:** 19.9 s average, against 17.3 s in R11. This is partly the 3 rewrites (each one adds a rewrite call and a second Generate) and partly a slower Generate this run (19.0 s vs 17.1 s). Generate time varies between runs, so compare several runs before concluding.
-
