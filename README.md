@@ -2,13 +2,13 @@
 
 A local, citation-first assistant that answers questions about PhilHealth (Philippine Health Insurance Corporation) circulars and advisories, and refuses when the documents don't support an answer.
 
-> Status: **Phase 1, Stage 2 (upgrade loop), upgrade 6 (grounding check) in progress**. Runs fully locally on Ollama. Latest eval: **22 / 23 golden questions pass**.
+> Status: **Phase 1, Stage 2 (upgrade loop) complete; Stage 3 (packaging) next.** Runs fully locally on Ollama. Latest eval (R26): **68 / 68 golden questions pass** across 6 documents (218 pages), with every expected page retrieved and all 10 unanswerable questions refused.
 
 ---
 
 ## Background
 
-Insurance policy documents are long, dense and full of exact numbers: rates, floors and ceilings, day limits, deadlines. A wrong figure in an answer is worse than no answer. PhilHealth publishes these rules as PDF circulars and advisories, some with a text layer and some only as scanned images.
+Insurance policy documents are long, dense and full of exact numbers: rates, floors and ceilings, day limits, deadlines. A wrong figure in an answer is worse than no answer. PhilHealth publishes these rules as PDF circulars and advisories. Most are scanned images with an OCR text layer added by the publisher, and that layer has errors: glued words ("ofthree"), misread digits ("sixty (6o)") and tables flattened into a stream of words.
 
 This project is a Retrieval-Augmented Generation (RAG) agent built around three requirements that matter in insurance:
 
@@ -16,47 +16,101 @@ This project is a Retrieval-Augmented Generation (RAG) agent built around three 
 - **Compliance-minded refusals.** If the excerpts don't contain the answer, the agent says so and returns no citations, rather than guessing.
 - **Measured quality.** Every change is evaluated against a golden set of questions with known answers and pages, so improvements (and regressions) are visible.
 
-It's built **skeleton first**: a thin end-to-end pipeline came first, and pieces are being upgraded one at a time, with an eval run after each change. All model access goes through one config file, so the same code can later run on AWS Bedrock.
+It's built **skeleton first**: a thin end-to-end pipeline came first, then pieces were upgraded one at a time, with an eval run after each change. All model access goes through one config file, so the same code can later run on AWS Bedrock.
 
-**Documents used so far** (public PhilHealth issuances):
+**Documents** (public PhilHealth issuances):
 
 | File | What it is | Pages | Text |
 |---|---|---|---|
-| PA2025-0002.pdf | Advisory: 2025 premium contribution for direct contributors | 1 | Text layer |
-| PC2026-0002.pdf | Circular on GAMOT facilities (main body pp. 1–8, Annexes A–D pp. 9–28) | 28 | Text layer, with some OCR errors |
-| PC2024-0013.pdf | Circular on the Konsulta benefit package | 32 | Scanned: needs OCR (golden set written, not yet in the index) |
+| PA2025-0002.pdf | Advisory: premium contribution for direct contributors, CY 2025 | 1 | Digital text |
+| PC2026-0002.pdf | Circular: PhilHealth GAMOT supplemental guidelines (temporary deactivation) | 28 | Scanned, publisher OCR layer |
+| PC2026-0019.pdf | Circular: Z Benefits Package for Kidney Transplantation (Revision 1) | 42 | Scanned, publisher OCR layer |
+| PC2026-0020.pdf | Circular: Z Benefits Package for Open Heart Surgeries (Revision 1) | 71 | Scanned, publisher OCR layer |
+| PC2026-0021.pdf | Circular: payment validation of premiums by Accredited Collecting Agents (Revision 1) | 5 | Scanned, publisher OCR layer |
+| PC2026-0022.pdf | Circular: PhilHealth GAMOT nationwide implementation (Revision 1), incl. the fixed fee schedule | 71 | Scanned, publisher OCR layer |
+| PC2024-0013.pdf | Circular: PhilHealth Konsulta benefit package | 32 | Scanned; golden set written, not yet in the index |
+
+---
+
+## Latest results
+
+**Full golden set** (68 questions, 6 documents, 218 pages):
+
+| Run | Main change | Passed | hit@4 | Rank 1 | MRR | Refusals | Avg time |
+|---|---|---|---|---|---|---|---|
+| R26 | List lead-ins copied into mid-list chunks; OCR-tolerant quote matching | **68 / 68 (100%)** | 1.000 | 0.897 | 0.948 | 1.0 | 26.7 s |
+
+**Latest run (R26), in detail:**
+
+| Measure | Value |
+|---|---|
+| Pass rate | 100% (68 / 68) |
+| Expected page in the 4 chunks the LLM saw, hit@4 | 100% (58 / 58) |
+| Expected page ranked 1st | 90% (52 / 58) |
+| MRR@4 | 0.948 |
+| Unanswerable questions refused (`found: False`, no citations) | 100% (10 / 10) |
+| False refusals / fallbacks | 0 / 0 |
+| Rewrites | 10, all on unanswerable questions |
+| Average time per question | 26.7 s, almost all generation (a rerun under heavier machine load averaged 36.9 s) |
+
+The full run history, known limits and lessons are in [Results history](#results-history).
 
 ---
 
 ## What's built so far
 
-```text
-Question -> [Guard] -> [Retrieve] -> [Grade] --not relevant--> [Rewrite] -> back to Retrieve
-                                        | relevant
-                                        v
-                                   [Generate] -> [Check] --unsupported--> [Fallback]
-                                   (Pydantic)       | grounded
-                                                    v
-                                  Answer + citations + per-node timings
+```mermaid
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__("question")
+	guard("guard<br/>stub")
+	retrieve("retrieve<br/>vector + BM25, RRF fusion")
+	grade("grade<br/>cross-encoder rerank to top 4,<br/>rejoin lists split across two chunks")
+	generate("generate<br/>structured Answer, quote check")
+	rewrite("rewrite<br/>LLM rewords the question, max 1")
+	check_grounded("check_grounded<br/>found vs citations")
+	fallback("fallback<br/>standard refusal")
+	__end__("answer + verified citations")
+	__start__ --> guard;
+	guard --> retrieve;
+	retrieve -->|"fused top 10"| grade;
+	grade -.->|"relevant"| generate;
+	grade -.->|"not relevant, gate not enabled yet"| rewrite;
+	generate -.->|"found = False, retry left"| rewrite;
+	generate -.->|"found, or retry used"| check_grounded;
+	rewrite --> retrieve;
+	check_grounded -.->|"grounded"| __end__;
+	check_grounded -.->|"inconsistent"| fallback;
+	fallback --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+	class __start__ first
+	class __end__ last
 ```
+
+Solid arrows always run; dotted arrows are conditional routes. Every node adds its run time to the state, so each answer comes with per-node timings.
 
 | Area | What it does now |
 |---|---|
-| **Pipeline** | LangGraph state machine with every node and edge wired. Retrieve, Generate and Check are real. Grade reranks only when the reranker is on, and always routes to Generate. Guard and Rewrite are stubs. Fallback has a refusal message written, but it's switched off for now, so failures stay visible |
-| **Ingest** | PyMuPDF text extraction, with a Tesseract OCR fallback for scanned pages, cached per page |
-| | Whitespace clean-up: single newline → space, paragraph breaks kept |
-| | List-aware chunking (paragraph → numbered item → lettered item → sentence), 700 characters with 100 overlap |
-| | Abbreviation expansion from config, e.g. PRO → "PhilHealth Regional Office (PRO)", so both forms are searchable |
-| | `doc_part` metadata ("main" / "annex") per page, from the footer or annex heading. Stored, not yet used in retrieval |
-| | Deterministic chunk IDs (`<file>-p<page>-c<i>`), so re-ingesting overwrites instead of duplicating |
-| **Retrieval** | Hybrid search: vector top 10 + BM25 top 10, fused with Reciprocal Rank Fusion (RRF, k=60), top 4 sent to the LLM. A `mode: vector / hybrid` switch in config |
-| **Reranker** | Optional cross-encoder (`BAAI/bge-reranker-base`) in Grade: reranks the fused top 10 and keeps 4. `rerank.enabled` switch in config; **off**, because it broke Q1 and didn't fix Q18 |
-| **Generation** | One LLM call with structured output (`Answer` = answer + `found` flag + citations of source, page and quote). `found` comes before `citations`, so the model decides whether the answer is there before it cites |
-| **Citation check** | Each quote must appear in a retrieved chunk; source and page are taken from the matched chunk, not from the LLM. Matching ignores spacing, quote styles, punctuation, case and common OCR errors (o/0) |
-| **Grounding check** | `check` sets `grounded` only if `found` and the citations agree: found with at least one verified citation, or not found with none |
-| **Telemetry** | Per-node timings in the graph state, merged by a reducer |
-| **Eval** | Pytest harness over a golden set: checks the answer, the cited page (any of a list of valid pages), the `found` flag, and empty citations on unanswerable questions |
-| **UI** | Minimal Streamlit page (question in, answer out) |
+| **Pipeline** | The agent is a LangGraph state machine. Retrieve, Grade, Generate, Rewrite, Check and Fallback do real work, while Guard is still a stub. When Generate reports that the answer wasn't found, Rewrite rewords the question once and retrieval runs again. |
+| **Ingest: parsing** | Digital PDFs are read with PyMuPDF. Scanned PDFs, detected from their OCR text layer, go through [docling](https://github.com/docling-project/docling) twice. The prose comes from a fresh macOS Vision OCR of the page images, which has far fewer glued and misread words than the publisher's layer. The tables come from docling's table model reading the PDF's own text layer, because a fresh OCR leaves many table cells empty. Misread peso amounts are repaired, for example "P4-75" becomes "P4.75". |
+| **Ingest: tables** | Each table row is written as one line with its column labels, for example "Package Code: Z030A; Services: CABG Surgery - Standard Risk; Package Rate (PHP): 660,000". Whole rows are packed into their own chunks, and each chunk starts with the table's section heading and caption. |
+| **Ingest: chunking** | Text is split at paragraphs first, then at numbered items, lettered items and sentences, into chunks of up to 700 characters with a 100-character overlap. When a chunk starts in the middle of a list, the sentence that introduces the list (such as "…shall be composed of the following:") is copied into it, so the chunk still says what the list is about. |
+| **Ingest: context** | A hand-written registry (`data/registry.yaml`) adds a header to every chunk, such as "PC 2026-0019 · Z Benefits Package for Kidney Transplantation (Revision 1) › Annex C". The same registry fills the chunk metadata: circular type, year, number, title, annex, main body or annex, text or table, and which parser was used. |
+| | Abbreviations listed in the config (PRO, ACPS, ACA, VSD, CABG and others) are expanded, so a search finds both the short and the long form. Chunk IDs are built from the file, page and position (`<file>-p<page>-c<i>` for text, `-t<j>` for tables), so re-ingesting overwrites chunks instead of duplicating them. |
+| **Retrieval** | Retrieval combines vector search and keyword search (BM25). Each returns its top 10 chunks, and the two lists are merged with Reciprocal Rank Fusion (RRF, k=60). |
+| **Reranker (Grade)** | A cross-encoder model (`BAAI/bge-reranker-base`) re-scores the 10 merged chunks against the question and keeps the best 4. If a kept chunk ends partway through a list and the next chunk on the same page continues it, the two chunks are joined, so the model sees the whole list. |
+| **Generation** | The LLM answers in one call with a fixed structure: the answer, a `found` flag, and citations made of source, page and quote. The `found` flag comes before the citations, so the model decides whether the answer is in the excerpts before it starts citing. |
+| **Citation check** | Every quote must appear in one of the retrieved chunks, and the source and page are taken from that chunk rather than from the LLM. The match ignores differences in spacing, quote marks, punctuation and case. In `loose` mode it also tolerates list markers, small omissions and OCR damage in the chunk, as long as at least 95% matches and the numbers agree. Quotes that fail are dropped, and the reason is logged. |
+| **Grounding check + fallback** | The check passes only when the `found` flag and the citations agree. Otherwise the user gets the standard refusal message instead of the model's answer. |
+| **Telemetry** | Every node records how long it took, and the timings are collected in the graph state. |
+| **Eval** | A pytest harness runs the 68-question golden set. For each question it checks the answer, the cited source and page, and the `found` flag; for unanswerable questions it checks that no citations were returned. Each run writes a summary (pass rate, hit@4, rank-1 rate, MRR, refusal accuracy, false refusals, rewrites, fallbacks and timings) and a readable report per question. |
+| **UI** | The Streamlit page is protected by a password, which is stored in the git-ignored file `.streamlit/secrets.toml`. The agent only runs once a question has been entered. |
 
 ---
 
@@ -64,31 +118,94 @@ Question -> [Guard] -> [Retrieve] -> [Grade] --not relevant--> [Rewrite] -> back
 
 | File | Description |
 |---|---|
-| `config.yaml` | All settings: provider (Ollama / Bedrock), models, chunk size and overlap, abbreviations, retrieval mode and k values, graph settings |
-| `src/config.py` | Loads the config; `get_llm()` and `get_embeddings()` are the only place that knows which provider is used |
-| `src/ingest.py` | PDF → text (or OCR) → clean-up → abbreviation expansion → chunks with metadata → Chroma |
-| `src/vector_store.py` | One cached Chroma instance, stored under `data/chroma/<provider>/` |
-| `src/retriever.py` | `vector_search`, `bm25_search` and `hybrid_search` (RRF fusion) |
-| `src/reranker.py` | Optional cross-encoder reranker, loaded once and cached |
-| `src/schemas.py` | Pydantic `Citation` / `Answer`, and the LangGraph `QueryState` |
-| `src/nodes.py` | Graph nodes: guard, retrieve, grade, generate (with the citation check), rewrite, check, fallback |
-| `src/state_machine.py` | Wires the nodes and edges and compiles the graph as `app` |
-| `app.py` | Streamlit UI |
-| `eval/test_run_eval.py` | Pytest eval over the golden set, with answer normalisation (currency, separators, trailing zeros) |
-| `eval/golden_set.jsonl` | 23 questions on PA2025-0002 and PC2026-0002 (3 unanswerable). Q22 is an easier wording of Q18, kept next to it |
-| `eval/golden_set_pc2024_0013.jsonl` | 30 questions on PC2024-0013 (waiting for that document to be ingested) |
-| `scripts/check_providers.py`, `scripts/check_schemas.py` | Smoke tests for the model connection and the Pydantic schemas |
-| `docs/PHASE1_PLAN.md` | The build plan: stages, upgrades and how each is measured |
-| `docs/LEARNING_LOG.md` | Dated journal: what was built, surprises, takeaways |
-| `docs/DECISIONS.md` | Architecture decision records (e.g. local Tesseract OCR) |
-| `docs/CHUNK_K_COMPARISON.md` | Chunk size and k experiments |
-| `CLAUDE.md` | Guidance for Claude Code: commands, architecture, gotchas |
+| `config.yaml` | This file holds all the settings: the model provider (Ollama or Bedrock), the models, the parser, chunking, lead-ins, abbreviations, citation matching, retrieval, the reranker and the graph. Each upgrade has its own switch, so earlier runs can be reproduced. |
+| `src/config.py` | This module loads the config. Its `get_llm()` and `get_embeddings()` functions are the only code that knows which provider is in use. |
+| `src/ingest.py` | This module builds the index. It reads each PDF's text and tables, cleans them up, expands abbreviations, splits them into chunks with headers and metadata, and stores the chunks in Chroma. |
+| `src/docling_parser.py` | This module parses scanned PDFs with docling. It takes the prose from a Vision OCR run and the tables from the PDF's text layer, writes each table row as a sentence, and repairs misread prices. |
+| `data/registry.yaml` | This file has one entry per PDF, giving the circular type, number and title that go into the chunk headers. |
+| `src/vector_store.py` | This module creates one shared Chroma instance, stored under `data/chroma/<provider>/`. |
+| `src/retriever.py` | This module runs vector, BM25 and hybrid (RRF) search, and rejoins lists that were split across two chunks. |
+| `src/reranker.py` | This module holds the cross-encoder reranker, which is loaded once and then reused. |
+| `src/schemas.py` | This module defines the Pydantic `Citation` and `Answer` models and the LangGraph `QueryState`. |
+| `src/nodes.py` | This module contains the graph nodes, including the citation matching (`match_quote` and `ocr_tolerant_match`). |
+| `src/state_machine.py` | This module connects the nodes and edges and compiles the graph as `app`. |
+| `app.py` | This is the Streamlit UI, which opens with a password screen. |
+| `eval/test_run_eval.py` | This pytest file runs the eval over the golden set. It normalises answers before comparing them and writes the run summary. |
+| `eval/golden_set_v2.jsonl` | This golden set has 68 questions over the 6 indexed documents: 58 answerable and 10 unanswerable. |
+| `eval/golden_set.jsonl`, `eval/golden_set_pc2024_0013.jsonl` | The first file is the original 23-question set used in R1–R14. The second has 30 questions on PC2024-0013, which will be used once that document is ingested. |
+| `eval/RESULTS_ANALYSIS.md` | This file analyses individual eval runs: their metrics, what went well and what to look at next. |
+| `scripts/ocr_quality.py`, `scripts/ocr_loss_check.py` | The first script scores the OCR text layer of every page. The second finds text that was lost at the edges of scanned pages. |
+| `scripts/compare_parsers.py`, `scripts/compare_tables.py` | These scripts compare parsers (PyMuPDF, docling, Vision and Tesseract) on the pages behind failing questions, for prose and for tables. |
+| `scripts/format_eval_log.py` | This script turns an eval log into a readable report, one section per question. |
+| `scripts/check_providers.py`, `scripts/check_schemas.py` | These smoke tests check the connection to the models and the Pydantic schemas. |
+| `docs/PHASE1_PLAN.md` | This is the build plan, listing the stages and upgrades and how each one is measured. |
+| `docs/LEARNING_LOG.md` | This is a dated journal of what was built, what was surprising and what was learned. |
+| `docs/DECISIONS.md` | This file records the architecture decisions and the reasons for them. |
+| `CLAUDE.md` | This file gives Claude Code the project's commands, architecture and known pitfalls. |
+
+---
+
+## Results history
+
+Runs are listed newest first.
+
+### Full golden set (68 questions, 6 documents, 218 pages)
+
+Adding four long scanned circulars with rate tables and fee schedules made the problem much harder, so these runs are kept separate from the original set below.
+
+| Run | Main change | Passed | hit@4 | Rank 1 | MRR | Refusals | Avg time |
+|---|---|---|---|---|---|---|---|
+| R26 | List lead-ins copied into mid-list chunks; OCR-tolerant quote matching | **68 / 68 (100%)** | 1.000 | 0.897 | 0.948 | 1.0 | 26.7 s |
+| R24 | Rejoin lists split across two chunks; `candidates_k` back to 10 | 66 / 68 (97%) | 1.000 | 0.897 | 0.945 | 1.0 | 25.0 s |
+| R23 | Golden set v2.1; `candidates_k` 20 (later reverted) | 65 / 68 (96%) | 1.000 | 0.897 | 0.943 | 1.0 | 25.5 s |
+| R22 | Loose quote matching (list markers, spaces, short omissions) | 63 / 68 (93%) | 1.000 | 0.897 | 0.941 | 0.9 | 23.3 s |
+| R21 | Reranker on; more abbreviations (ACA, VSD, CABG, …) | 60 / 68 (88%) | 1.000 | 0.897 | 0.941 | 0.9 | 25.7 s |
+| R20 | TODO: what changed from R19 | 60 / 68 (88%) | 0.966 | 0.741 | 0.826 | 0.9 | 20.4 s |
+| R19 | Hybrid parser: docling + Vision OCR for prose, text layer for tables | 56 / 68 (82%) | 0.966 | 0.759 | 0.832 | 0.9 | 31.0 s |
+| R17 | Context header (circular number and title) on every chunk | 56 / 68 (82%) | 0.983 | 0.724 | 0.836 | 0.8 | 25.2 s |
+| R16 | 6 documents, new 68-question golden set | 49 / 68 (72%) | 0.845 | 0.655 | 0.731 | 0.7 | 23.6 s |
+
+hit@4, Rank 1 and MRR are over the 58 answerable questions; Refusals is the share of the 10 unanswerable questions refused correctly.
+
+### Original golden set (23 questions, 3 documents)
+
+| Run | Settings | Main change | Passed | Avg time / question |
+|---|---|---|---|---|
+| R14 | 700 / 100, hybrid | Rewrite loop when `found` is False | 23 / 23 (100%) | 19.9 s |
+| R12 | 700 / 100, hybrid + reranker | Cross-encoder reranker on | 21 / 23 (91%) | ~21 s |
+| R11 | 700 / 100, hybrid | Q22 added; `found` flag, moved before `citations` | 22 / 23 (96%) | 17.3 s |
+| R8 | 700 / 100, hybrid | Quote-based citation check with `strip_space()` normalisation | 21 / 22 (95%) | 17.4 s |
+| R6 | 700 / 100, hybrid | BM25 + RRF, clean re-ingest | 20 / 22 (91%) | 17.7 s |
+| R4 | 700 / 100, vector | List-aware split, abbreviations, `doc_part`, citation prompt and filter | 18 / 22 (82%) | 14.9 s |
+| R2 | 600 / 100, vector | Bigger chunks, whitespace clean-up, lists of valid pages in the golden set | 16 / 22 (73%) | 22.4 s |
+| R1 | 200 / 50, vector | Baseline, one expected page per question | 11 / 22 (50%) | 13.3 s |
+
+R3, R5, R7, R9, R10 and R13 are in [docs/LEARNING_LOG.md](docs/LEARNING_LOG.md).
+
+### Known limits
+- The eval checks that the answer *contains* the expected value, so it can't catch extra wrong details (e.g. a second table row added to a correct rate). An LLM-as-judge check would.
+- Six questions have their expected page ranked 2nd rather than 1st. They pass, but have less margin.
+- Rewrites only fire on unanswerable questions, where they can't help.
+- Answers take 25–35 s on a laptop GPU with a 7B model.
+
+### Main lessons
+- **Chunk boundaries decide whether a fact can be found.** If the subject and the number land in different chunks, neither matches the question. Copying a list's lead-in into mid-list chunks fixed the last retrieval miss (R26).
+- **Vector and keyword search fail on different questions.** Combining them with RRF fixed questions either missed alone.
+- **With many similar documents, chunks need to say where they come from.** A header with the circular number and title on every chunk raised hit@4 from 0.85 to 0.98 (R17).
+- **A publisher's OCR layer is not ground truth.** Glued words and flattened tables broke search and quotes. Fresh OCR is better for prose but worse for tables, so the parser uses each where it's strongest, and tables become one labelled row per line.
+- **A component can be wrong for one dataset and right for another.** The reranker hurt on 23 questions (R12) but lifted rank-1 from 0.74 to 0.90 on the larger corpus (R21).
+- **Never trust LLM-written filenames or quotes as-is, but don't demand perfection either.** Exact matching rejected real quotes over spacing, list markers and OCR damage. Tolerant matching with guards (numbers must agree) recovered them without accepting invented quotes.
+- **Structured output is filled in field order.** With `found` before `citations`, the model decides whether the answer is there before it cites.
+- **A stale index silently changes results.** Always rebuild from empty after ingest changes.
+- **Latency is almost all generation, and it varies with machine load.** Compare several runs before concluding anything about speed.
+
+More detail is in [eval/RESULTS_ANALYSIS.md](eval/RESULTS_ANALYSIS.md) and [docs/LEARNING_LOG.md](docs/LEARNING_LOG.md).
 
 ---
 
 ## How to run
 
-**Requirements:** macOS or Linux, Python 3.12, [Ollama](https://ollama.com), and [Tesseract](https://github.com/tesseract-ocr/tesseract) for scanned PDFs. Tested on an M1 with 16 GB RAM.
+**Requirements:** macOS (the scanned-PDF parser uses macOS Vision OCR; on Linux, docling falls back to Tesseract, untested), Python 3.12, [Ollama](https://ollama.com) and [Tesseract](https://github.com/tesseract-ocr/tesseract). Tested on an M1 with 16 GB RAM.
 
 1. **Install Ollama, the models and Tesseract**
    ```bash
@@ -98,7 +215,7 @@ Question -> [Guard] -> [Retrieve] -> [Grade] --not relevant--> [Rewrite] -> back
    ```
    Keep Ollama running (the Ollama app, or `ollama serve`).
 
-2. **Create the environment**
+2. **Create the environment** (includes docling and its models, so the first install is large)
    ```bash
    python3.12 -m venv .venv
    source .venv/bin/activate
@@ -113,103 +230,54 @@ Question -> [Guard] -> [Retrieve] -> [Grade] --not relevant--> [Rewrite] -> back
 
 4. **Add the documents.** Download the PDFs listed above from the PhilHealth website into `data/raw/`. PDFs aren't committed to the repo.
 
-5. **Build the index.** Run every command from the project root.
+5. **Build the index.** Run every command from the project root. With `parser: hybrid`, a full ingest takes about 10 minutes (docling on 217 scanned pages).
    ```bash
    python -m src.ingest
    ```
-   After changing chunk settings, start from an empty index (delete `data/chroma/ollama/`) so old chunks don't linger.
+   After changing parsing or chunk settings, delete `data/chroma/ollama/` first so old chunks don't linger.
 
 6. **Ask a question**
    ```bash
    python -m src.state_machine        # runs a built-in sample question
-   streamlit run app.py               # browser UI
+   streamlit run app.py --server.address localhost   # browser UI
    ```
+   The UI asks for a password: create `.streamlit/secrets.toml` with `APP_PASSWORD = "<your password>"`.
 
 7. **Run the eval**
    ```bash
    python -m pytest eval/test_run_eval.py -s     # -s shows answers and timings
    python -m pytest eval/test_run_eval.py -s -x  # stop at the first failure
    ```
-   A full run of 23 questions takes about 7 minutes locally.
+   A full run of 68 questions takes about 30 minutes locally. The summary is written to `eval/output/<date>/summary_<time>.json`.
 
 8. **Lint**
    ```bash
-   ruff check .          # PEP 8 style and likely bugs
-   ruff format --check . # files that would be reformatted
+   ruff check .
+   ruff format --check .
    ```
-
----
-
-## Results so far
-
-Eleven eval runs: R1–R8 on the 22-question golden set, R9–R11 on 23 questions (Q22 added). Each row changes one or more settings from the previous row.
-
-| Run | Settings | Main change | Passed | Avg time / question |
-|---|---|---|---|---|
-| R1 | 200 / 50, vector | Baseline, 3 documents, one expected page per question | 11 / 22 (50%) | 13.3 s |
-| R2 | 600 / 100, vector | Bigger chunks, whitespace clean-up, lists of valid pages in the golden set | 16 / 22 (73%) | 22.4 s |
-| R3 | 700 / 100, vector | First 700 run, stopped at the first failure | 8 / 9 (partial) | 14.7 s |
-| R4 | 700 / 100, vector | List-aware split, abbreviations, `doc_part`, citation prompt and filter | 18 / 22 (82%) | 14.9 s |
-| R5 | 700 / 100, hybrid | BM25 + RRF, but on a stale index (re-ingested without a reset) | 19 / 22 (86%) | 18.2 s |
-| R6 | 700 / 100, hybrid | Clean re-ingest | 20 / 22 (91%) | 17.7 s |
-| R7 | 700 / 100, hybrid | Citation check by quote instead of by filename | 19 / 22 (86%) | 16.9 s |
-| R8 | 700 / 100, hybrid | `strip_space()` normalisation in the quote check | 21 / 22 (95%) | 17.4 s |
-| R9 | 700 / 100, hybrid | Q22 added; `found` flag in `Answer` | 21 / 23 (91%) | 17.4 s* |
-| R10 | 700 / 100, hybrid | Eval asserts `found`; `check` sets `grounded` | 21 / 23 (91%) | 16.2 s* |
-| R11 | 700 / 100, hybrid | `found` moved before `citations` in `Answer` | **22 / 23 (96%)** | 17.3 s |
-
-\* Per passing question. The other rows average all questions.
-
-**Latest run (R11), in detail:**
-
-| Measure | Value |
-|---|---|
-| Pass rate | 96% (22 / 23) |
-| Expected page in the top 4 chunks, hit@4 (answerable questions) | 95% (19 / 20) |
-| Expected page ranked 1st in the fused list | 80% (16 / 20) |
-| MRR@4 | 0.88 |
-| Unanswerable questions refused (`found: False`, no citations) | 100% (3 / 3) |
-| Questions with a dropped citation | 0 |
-| Average time per question | 17.3 s, of which generation 17.1 s and retrieval 0.17 s |
-
-**The one remaining failure:** Q18, "How are payments to GAMOT facilities made?", fails in every run. Neither page that answers it is in the top 4, so the model correctly says it can't find the answer, and the eval fails it because the question is answerable. The reworded Q22 ("How are GAMOT facilities paid by PhilHealth?") passes, so this is a question-wording problem rather than a chunking or search setting. Q3 (Konsulta, not in the index) was fixed in R11 by putting `found` before `citations`: before that, the model refused but still added citations.
-
-**Main lessons:**
-- **Chunk boundaries decide whether a fact can be found.** If the subject and the number land in different chunks, neither chunk matches the question.
-- **Vector and keyword search fail on different questions.** One question wasn't in the vector top 10 but was ranked 1st by BM25. Combining the two fixed it.
-- **Annexes and templates repeat the question's wording** and can outrank the policy text itself.
-- **A stale index silently changes results.** Re-ingesting without a reset left old chunks and duplicates.
-- **Never trust LLM-written filenames or quotes as-is.** Mistyped filenames, curly quotes and OCR errors ("6o" for "60") all broke correct citations until the check was made forgiving and anchored to the retrieved chunks.
-- **A correct answer can still fail on its citation**, so the answer and the citation are checked separately.
-- **Latency is almost all generation.** Bigger chunks mean more text for the LLM to read; retrieval takes about 0.1 s.
-- **Structured output is filled in field order.** With `found` after `citations`, the model cited before deciding whether the answer was there. Swapping the order fixed false citations on a refusal.
-- **A check is only as good as what happens after it.** `check` flagged the bad refusal, but a pass-through fallback let it through.
-- **A more advanced component isn't automatically better.** The reranker didn't fix the failure it was added for and broke a question that had passed.
-
-More detail is in [docs/LEARNING_LOG.md](docs/LEARNING_LOG.md).
 
 ---
 
 ## What's next
 
 **Finish Phase 1 (local)**
-- [ ] Ingest PC2024-0013 (OCR) and run its 30-question golden set
-- [ ] Fix the remaining failure: query rewriting, or filtering annex chunks with `doc_part`
-- [ ] Eval summary report: hit@k, MRR and refusal accuracy, not just pass / fail (calculated by hand for R11; automate in the eval)
-- [ ] Real **grader**: a cross-encoder reranker that sends weak retrievals to Rewrite (reranker built, off; routing to Rewrite still missing)
-- [ ] Real **rewrite**: the LLM reformulates the query, max 2 retries
-- [~] Real **grounding check**: consistency check done; Q3 fixed by the field order. Next: enable the fallback refusal and make `grounded` a real boolean
+- [x] Hybrid retrieval, reranker, rewrite loop, grounding check with fallback refusal
+- [x] Eval summary report: hit@k, rank-1, MRR, refusal accuracy
+- [x] Scanned-PDF parsing with docling (prose and tables)
+- [ ] **Stage 3, packaging:** architecture diagram, demo GIF (one cited answer, one refusal)
+- [ ] Ingest PC2024-0013 (Konsulta) and run its 30-question golden set
 - [ ] **Guard**: mask PhilHealth ID numbers, refuse off-topic questions
 - [ ] Deterministic **premium calculator**: rate × salary, clamped to the floor and ceiling from the circular
-- [ ] Reduce latency: shorter output, prompt ordering for caching, fewer or smaller chunks
-- [ ] CLI that takes the question as an argument; Streamlit page showing citations and timings
-- [ ] Token counts and estimated cost per query
+- [ ] LLM-as-judge check for answers the contains-check can't grade
+- [ ] Cache docling output, so re-ingesting doesn't re-run OCR
+- [ ] Unit tests for the parser, chunking and quote matching
+- [ ] Reduce latency; show citations and timings in the Streamlit page
 
 **Phase 2 (cloud)**
-- Move the LLM and embeddings to AWS Bedrock by changing config only, then compare quality, latency and cost with the local setup
-- Tracing and observability per node
-- An MCP server exposing the retriever as a tool
-- Serverless deployment with CI running the eval on every push
+- An MCP server exposing the retriever and calculator as tools
+- Tracing and cost per request
+- Move the LLM and embeddings to AWS Bedrock, then compare quality, latency and cost with the local setup
+- Serverless deployment (Lambda behind an IAM-secured API) with CI running an eval subset on every push
 
 ---
 
