@@ -1,0 +1,12 @@
+# Streamlit settings for app.py. Not secret: safe to commit (the password is in secrets.toml).
+
+[server]
+address = "localhost"   # only this Mac can open the app; share demos through a tunnel
+
+[theme]                 # "Clinic White": white, near-black text, green actions, yellow for refusals
+base = "light"
+primaryColor = "#15803D"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F1F3F2"
+textColor = "#111827"
+font = "sans serif"

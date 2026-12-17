@@ -1,0 +1,149 @@
+<!-- Waiting animation for app.py: a figure cycling through healthy activities while the
+     agent works. Shown in a Streamlit HTML component and removed when the answer arrives.
+     Colours match the "Clinic White" theme in .streamlit/config.toml. -->
+<style>
+  :root { --panel:#F1F3F2; --text:#111827; --muted:#5B6470; --figure:#111827; --accent:#EAB308; --rope:#16A34A; --shoe:#16A34A; --ground:#CFD5D2; }
+  html, body { margin:0; background:var(--panel); color:var(--text);
+    font-family:"Source Sans Pro","Source Sans 3",system-ui,-apple-system,"Segoe UI",sans-serif; }
+  .box { display:grid; justify-items:center; gap:6px; padding:12px 8px 10px; text-align:center; }
+  canvas { width:200px; height:120px; display:block; }
+  .line { color:var(--muted); font-size:13px; }
+</style>
+<div class="box">
+  <canvas width="200" height="120" role="img" aria-label="Figure exercising while the answer is prepared"></canvas>
+  <div class="line" aria-live="polite"></div>
+</div>
+<script>
+(() => {
+  const ACTIVITIES = [
+    { key: "jog",   name: "Jogging",       line: "A few laps while the circulars are read" },
+    { key: "jacks", name: "Jumping jacks", line: "Warming up while the excerpts are ranked" },
+    { key: "squat", name: "Squats",        line: "Leg day while the answer is written" },
+    { key: "rope",  name: "Skipping rope", line: "Cardio while the quotes are checked" },
+  ];
+  const SWITCH_MS = 3600;
+  const css = getComputedStyle(document.documentElement);
+  const C = Object.fromEntries(["figure", "accent", "rope", "shoe", "ground"].map(k => [k, css.getPropertyValue("--" + k).trim()]));
+
+  const canvas = document.querySelector("canvas");
+  const dpr = Math.min(window.devicePixelRatio || 1, 3), W = 200, H = 120;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+  const lineEl = document.querySelector(".line");
+
+  // limb end point: angle 0 = straight down, positive = towards +x
+  const end = (x, y, a, len) => [x + len * Math.sin(a), y + len * Math.cos(a)];
+  function line(pts) {
+    ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.stroke();
+  }
+  function limb(from, a1, l1, a2, l2) {
+    const mid = end(from[0], from[1], a1, l1), tip = end(mid[0], mid[1], a2, l2);
+    line([from, mid, tip]);
+    return tip;
+  }
+
+  function draw(t, key) {
+    ctx.clearRect(0, 0, W, H);
+    const ground = H - 14, cx = W / 2, UL = 20, LL = 20, TORSO = 30, UA = 15, FA = 14, HEAD = 7;
+    const p = t * Math.PI * 2;
+    ctx.lineCap = "round"; ctx.lineJoin = "round";
+
+    ctx.strokeStyle = C.ground; ctx.lineWidth = 2;
+    if (key === "jog") {
+      const off = (t * 90) % 24;
+      for (let x = -off; x < W; x += 24) line([[x, ground + 4], [x + 12, ground + 4]]);
+    } else {
+      line([[cx - 60, ground + 4], [cx + 60, ground + 4]]);
+    }
+
+    ctx.strokeStyle = C.figure; ctx.lineWidth = 4;
+    let hip, shoulder;
+    const feet = [];                                   // foot positions, for the shoes
+    const side = key === "jog" || key === "squat";     // side view (facing right) or front view
+    if (key === "jog") {
+      const q = p * 1.5, bob = Math.abs(Math.sin(q)) * 3;
+      hip = [cx, ground - UL - LL + 4 - bob];
+      shoulder = [hip[0] + 6, hip[1] - TORSO];
+      for (const ph of [q, q + Math.PI]) {
+        const thigh = 0.65 * Math.sin(ph), bend = 0.25 + 0.9 * Math.max(0, -Math.cos(ph));
+        feet.push(limb(hip, thigh, UL, thigh - bend, LL));
+        const arm = -0.7 * Math.sin(ph);
+        limb(shoulder, arm, UA, arm + 1.5, FA);
+      }
+    } else if (key === "jacks") {
+      const s = (1 - Math.cos(p * 1.2)) / 2;
+      hip = [cx, ground - UL - LL - s * 6];
+      shoulder = [cx, hip[1] - TORSO];
+      const spread = 0.08 + 0.38 * s, arm = 0.25 + 2.55 * s;
+      feet.push(limb(hip, -spread, UL, -spread, LL));
+      feet.push(limb(hip, spread, UL, spread, LL));
+      limb(shoulder, -arm, UA, -arm - 0.15 * s, FA);
+      limb(shoulder, arm, UA, arm + 0.15 * s, FA);
+    } else if (key === "squat") {
+      const s = (1 - Math.cos(p * 0.8)) / 2, thigh = 1.35 * s, shin = -0.55 * s;
+      hip = [cx - 6 - 8 * s, ground - (UL * Math.cos(thigh) + LL * Math.cos(shin))];
+      shoulder = end(hip[0], hip[1], Math.PI - 0.45 * s, TORSO);
+      feet.push(limb(hip, thigh, UL, shin, LL));
+      limb(shoulder, 0.6 + 0.95 * s, UA, 0.6 + 0.95 * s, FA);
+    } else {
+      const q = p * 1.4, hop = Math.max(0, Math.sin(q)) * 7;
+      hip = [cx, ground - UL - LL - hop];
+      shoulder = [cx, hip[1] - TORSO];
+      feet.push(limb(hip, -0.1, UL, 0.05, LL));
+      feet.push(limb(hip, 0.1, UL, -0.05, LL));
+      const hl = limb(shoulder, -0.35, UA, -1.25, FA), hr = limb(shoulder, 0.35, UA, 1.25, FA);
+      const theta = q + Math.PI / 2, ry = (hl[1] + ground) / 2 - 4, R = (ground - hl[1]) / 2 + 12;
+      ctx.save();
+      ctx.strokeStyle = C.rope; ctx.lineWidth = 2; ctx.globalAlpha = Math.sin(theta) > 0 ? 1 : 0.35;
+      ctx.beginPath(); ctx.moveTo(hl[0], hl[1]);
+      ctx.quadraticCurveTo(cx, ry + R * Math.cos(theta) * 1.6, hr[0], hr[1]); ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.strokeStyle = C.figure; ctx.lineWidth = 4;
+    line([hip, shoulder]);
+    const tilt = key === "squat" ? 0.2 : key === "jog" ? 0.15 : 0;
+    const head = end(shoulder[0], shoulder[1], Math.PI + tilt, HEAD + 4);
+    ctx.beginPath(); ctx.arc(head[0], head[1], HEAD, 0, Math.PI * 2); ctx.stroke();
+
+    // cap: a filled crown over the top of the head, with the brim facing forward
+    // (to the right in side views, straight at the viewer in front views)
+    ctx.fillStyle = C.accent;
+    ctx.beginPath(); ctx.arc(head[0], head[1] - 1, HEAD + 2, Math.PI, Math.PI * 2); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = C.figure; ctx.lineWidth = 1.5; ctx.stroke();   // outline: pale yellow on a light panel
+    ctx.strokeStyle = C.accent; ctx.lineWidth = 3;
+    if (side) line([[head[0] - HEAD - 1, head[1] - 1], [head[0] + HEAD + 8, head[1] - 1]]);
+    else line([[head[0] - HEAD + 1, head[1] + 1], [head[0] + HEAD - 1, head[1] + 1]]);
+
+    // shoes: toe pointing forward in side views, outwards in front views
+    ctx.fillStyle = C.shoe;
+    for (const [fx, fy] of feet) {
+      ctx.beginPath();
+      if (side) ctx.ellipse(fx + 4, fy + 1, 7, 3.5, 0, 0, Math.PI * 2);
+      else ctx.ellipse(fx + (fx < cx ? -2 : 2), fy + 1, 5, 3.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  let current = -1;
+  function show(i) {
+    if (i === current) return;
+    current = i;
+    lineEl.textContent = ACTIVITIES[i].line;
+  }
+
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    show(0); draw(0.12, "jog");
+    return;
+  }
+  const start = performance.now();
+  (function frame(now) {
+    const ms = now - start, i = Math.floor(ms / SWITCH_MS) % ACTIVITIES.length;
+    show(i); draw(ms / 1000, ACTIVITIES[i].key);
+    requestAnimationFrame(frame);
+  })(start);
+})();
+</script>

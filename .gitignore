@@ -3,6 +3,7 @@
 *credentials*.csv
 *accessKeys*.csv
 *.pem
+.streamlit/secrets.toml
 
 # Python
 .venv/
