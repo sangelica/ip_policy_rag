@@ -23,6 +23,7 @@ streamlit run app.py                   # minimal UI
 
 python -m pytest eval/test_run_eval.py -s       # full golden-set eval (~6–7 min, 22 questions)
 python -m pytest eval/test_run_eval.py -s -x    # stop at first failure
+python -m pytest eval/test_run_eval.py -s --eval-run R27 --tags hybrid,rerank   # label files + LangSmith traces
 python -m pytest eval/test_run_eval.py -s -k "test_golden_data[test_query3]"   # single question (parametrize index)
 ```
 

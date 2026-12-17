@@ -8,6 +8,10 @@ import json, os, time, pytest
 import re
 import statistics
 
+from src.log import get_logger
+
+logger = get_logger(__name__)
+
 # One dict per question, filled by test_golden_data and summarised by eval_summary()
 # at the end of the session.
 RESULTS = []
@@ -85,9 +89,9 @@ def first_expected_rank(chunks, allowed):
 
 
 @pytest.fixture(scope="session", autouse=True)
-def eval_summary():
+def eval_summary(run_info):
     """After all tests: print the run's metrics and save them, with one row per question,
-    to eval/output/<YYYY-MM-DD>/summary_<HHMM>[_<EVAL_RUN_NAME>].json."""
+    to eval/output/<YYYY-MM-DD>/summary_<HHMM>[_<eval run>].json (--eval-run, see conftest.py)."""
     yield                                            # all tests run here
     if not RESULTS:
         return
@@ -139,8 +143,8 @@ def eval_summary():
         else:
             print(f"{label:<26} {v}")
 
-    # eval/output/<YYYY-MM-DD>/summary_<HHMM>[_<EVAL_RUN_NAME>].json, one folder per day
-    run_name = os.environ.get("EVAL_RUN_NAME", "")
+    # eval/output/<YYYY-MM-DD>/summary_<HHMM>[_<eval run>].json, one folder per day
+    run_name = run_info["eval_run"]
     now = datetime.now()
     day_dir = PROJECT_ROOT / "eval" / "output" / now.strftime("%Y-%m-%d")
     day_dir.mkdir(parents=True, exist_ok=True)
@@ -157,16 +161,26 @@ def eval_summary():
 )
 
 
-def test_golden_data(test_query):
+def test_golden_data(test_query, run_info):
 
     #print(test_query)
 
     #start_time = time.perf_counter()
-    qs_obj = IP_AGENT.invoke({"query": test_query['q']})
+    # config labels the run for LangSmith (ignored unless LANGSMITH_TRACING=true); it doesn't
+    # change the answer. --eval-run and --tags come from the command line (conftest.py).
+    qs_obj = IP_AGENT.invoke(
+        {"query": test_query["q"]},
+        config={"run_name": "eval",
+                "tags": ["eval", *run_info["tags"]],
+                "metadata": {"eval_run": run_info["eval_run"],
+                             "provider": CONFIG["provider"],
+                             "golden_set": test_data_path.name,
+                             "question": test_query["q"],
+                             "answerable": test_query["answerable"]}})
     #end_time = time.perf_counter()
     
-    print(qs_obj)
-    print("===============================")
+    logger.info("%s", qs_obj)          # starts with "{'query':", which format_eval_log.py looks for
+    logger.info("===============================")
 
     # get the answer field (Answer obj) from QueryState structure
     answer_obj = qs_obj['answer']
@@ -200,8 +214,8 @@ def test_golden_data(test_query):
             "total_s": sum(qs_obj["timings"].values()),
         })
         for node, secs in qs_obj['timings'].items():
-            print(f"{node:<10} {secs:.3f}s")
-        print(f"{'total':<10} {sum(qs_obj['timings'].values()):.3f}s")
+            logger.info("%-10s %.3fs", node, secs)
+        logger.info("%-10s %.3fs", "total", sum(qs_obj["timings"].values()))
 
 
 def check_answer(test_query, answer_obj):

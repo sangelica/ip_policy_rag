@@ -258,10 +258,18 @@ More detail is in [eval/RESULTS_ANALYSIS.md](eval/RESULTS_ANALYSIS.md) and [docs
 
 7. **Run the eval**
    ```bash
-   python -m pytest eval/test_run_eval.py -s     # -s shows answers and timings
-   python -m pytest eval/test_run_eval.py -s -x  # stop at the first failure
+   python -m pytest eval/test_run_eval.py -s                  # full golden set
+   python -m pytest eval/test_run_eval.py -s -x               # stop at the first failure
+   python -m pytest eval/test_run_eval.py -s --eval-run R27 --tags hybrid,rerank   # name the run
+   python -m pytest eval/test_run_eval.py -s -k "test_golden_data[test_query3]"   # one question
    ```
-   A full run of 68 questions takes about 30 minutes locally. The summary is written to `eval/output/<date>/summary_<time>.json`.
+   A full run of 68 questions takes about 30 minutes locally. Each run writes two files to `eval/output/<date>/`: a log (`run_<time>[_<run>].log`) and a summary (`summary_<time>[_<run>].json`). `--eval-run` adds the run name to both file names, and `--tags` labels the LangSmith traces. Tracing is optional: set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` in `.env`.
+
+   To turn a run into a readable report, one section per question:
+   ```bash
+   python -m scripts.format_eval_log eval/output/<date>/run_<time>_R27.log eval/output/<date>/summary_<time>_R27.json
+   ```
+   This writes `<log name>_readable.md` next to the summary.
 
 8. **Lint**
    ```bash

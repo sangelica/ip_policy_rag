@@ -62,7 +62,7 @@ def parse_block(block: list[str]) -> dict:
             rerank.append((m.group(2), float(m.group(1))))
         elif m := NEIGHBOUR.match(line):
             stitched.append((m.group(1), m.group(2)))
-        elif line.startswith("RAW "):
+        elif line.startswith("RAW ") and not line.startswith("RAW ANSWER"):   # citations line only
             # one attempt is complete when the model has answered
             attempts.append({"vector": groups[0] if groups else [], "bm25": groups[1] if len(groups) > 1 else [],
                              "rerank": rerank, "stitched": stitched})
@@ -113,7 +113,8 @@ def main():
     out += [f"- [{'PASS' if r['passed'] else '**FAIL**'} Q{r['id']}](#q{r['id']}) {r['q']}" for r in rows]
     out.append("")
 
-    for r, g, block in zip(rows, golden, blocks):
+    for r, block in zip(rows, blocks):
+        g = golden[r["id"]]          # by question number, so partial runs (-k) line up too
         p = parse_block(block)
         expected = {(g["expected_source"], pg) for pg in g.get("expected_pages") or []}
         t = r["timings"]
