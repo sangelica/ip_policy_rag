@@ -10,6 +10,9 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from src.config import CONFIG, PROJECT_ROOT, get_embeddings
 from src.docling_parser import fix_numbers, is_scanned, pack_rows, parse_pdf
 from src.vector_store import get_vector_store
+from src.log import get_logger, setup_logging
+
+logger = get_logger(__name__)
 
 RAW_DIR = PROJECT_ROOT / CONFIG["ingest"]["raw_dir"]
 OCR_DIR = PROJECT_ROOT / CONFIG["ingest"]["ocr_dir"]
@@ -324,7 +327,7 @@ def ingest(vector_store: Chroma, file=FILE):
     file_name = Path(file).name
     reg = REGISTRY.get(file_name, {})
     if not reg:
-        print(f"warning: {file_name} is not in {REGISTRY_PATH.name}; header uses the file name")
+        logger.warning("%s is not in %s; header uses the file name", file_name, REGISTRY_PATH.name)
     annex = ""                                     # current annex label, carried across pages
     stem = Path(file).stem
     leads = LeadIns() if CONFIG["ingest"].get("lead_in", False) else None   # open lists, across pages
@@ -334,7 +337,7 @@ def ingest(vector_store: Chroma, file=FILE):
     use_docling = CONFIG["ingest"].get("parser", "pymupdf") == "hybrid" and is_scanned(Path(file))
     parser = "hybrid" if use_docling else "pymupdf"
     parsed = parse_pdf(Path(file)) if use_docling else {}   # page -> (prose, tables)
-    print(f"{file_name}: parser {parser}")
+    logger.info("%s: parser %s", file_name, parser)
 
     with pymupdf.open(file) as pdf_file:
         titles = annex_titles(pdf_file)            # annex id -> title, from the circular's annex list
@@ -344,7 +347,7 @@ def ingest(vector_store: Chroma, file=FILE):
             text, used_ocr = page_text(pdf_file[page_num], cache_dir)
 
             if not text.strip():  # blank page, or OCR found nothing: nothing to embed
-                print(f"skipped page {page}: no text")
+                logger.info("%s: skipped page %d, no text", file_name, page)
                 continue
 
             # Annex detection always reads the PyMuPDF text: its footers ("Page 2 of 6 of
@@ -381,15 +384,14 @@ def ingest(vector_store: Chroma, file=FILE):
                            for i, (c, lead, lead_page) in enumerate(bodies)]
 
             if not chunks:
-                print(f"skipped page {page}: no chunks")
+                logger.info("%s: skipped page %d, no chunks", file_name, page)
                 continue
 
             docs = []
             ids = []
             for i, (chunk_id, chunk, content_type, lead, lead_page) in enumerate(chunks):
 
-                print("==============")
-                print(chunk)
+                logger.debug("CHUNK %s\n%s", chunk_id, chunk)
 
                 metadata = {}
                 metadata["source"] = Path(file).name
@@ -416,17 +418,18 @@ def ingest(vector_store: Chroma, file=FILE):
 
 # Runs only with `python -m src.ingest`, not when another module imports this file.
 if __name__ == "__main__":
+    setup_logging()
 
     vector_store = get_vector_store()
 
     for pdf in sorted(RAW_DIR.glob("*.pdf")):    # every PDF in data/raw, not just one
         if pdf.name != "PC2024-0013.pdf": # skip ocr for now
-            print(f"ingesting {pdf.name}")
+            logger.info("ingesting %s", pdf.name)
             ingest(vector_store, pdf)
 
-    print(len(vector_store.get()["ids"]))
+    logger.info("index now holds %d chunks", len(vector_store.get()["ids"]))
 
 #store = get_vector_store()
     for part in ("main", "annex"):
         pages = sorted({m["page"] for m in vector_store.get(where={"$and": [{"source": "PC2026-0002.pdf"}, {"doc_part": part}]})["metadatas"]})
-        print(part, pages)
+        logger.info("PC2026-0002 %s pages: %s", part, pages)

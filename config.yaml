@@ -43,6 +43,10 @@ citations:
   ocr_tolerant: true    # loose only: also accept a quote of OCR-damaged chunk text (>= 95% match,
                         # same numbers and guard words); false = R25 and earlier. See ocr_tolerant_match
 
+logging:                # see src/log.py; LOG_LEVEL / LOG_FORMAT environment variables override these
+  level: WARNING        # DEBUG also shows QUERY / rank / RERANK / RAW / NEIGHBOUR lines (the eval uses DEBUG)
+  format: detailed      # detailed = time, level, module | plain = message only (eval logs)
+
 graph:
   max_retries: 1
   fallback_message: "Insufficient policy data to confirm."

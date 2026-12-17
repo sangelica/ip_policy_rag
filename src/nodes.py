@@ -1,9 +1,13 @@
 import difflib, itertools, re, time
+from langsmith import traceable
 from src.vector_store import get_vector_store
 from src.schemas import QueryState, Answer, RewrittenQuery
 from src.config import get_llm,CONFIG
 from src.retriever import add_neighbours, hybrid_search, vector_search
 from src.reranker import rerank
+from src.log import get_logger
+
+logger = get_logger(__name__)
 
 
 def guard(state: QueryState) -> dict:
@@ -21,7 +25,7 @@ def retrieve(state: QueryState) -> dict:
     else:
         query =  state['query']
 
-    print(query)
+    logger.debug("QUERY %s", query)
 
     if cfg.get("mode") == "hybrid":
         if CONFIG['rerank']['enabled']:
@@ -47,14 +51,14 @@ def grade(state: QueryState) -> dict:
     else:
         query =  state['query']
 
-    print(query)
+    logger.debug("QUERY %s", query)
 
     # if reranker turned on, rerank top 'fused_k' elements
     if CONFIG["rerank"]["enabled"]:
         top_k_chunks = rerank(query, state["chunks"], CONFIG["retrieval"]["top_k"])
 
         for doc, score in top_k_chunks:                       # log while you calibrate
-            print(f"RERANK {score:.4f} {doc.id}")
+            logger.debug("RERANK %.4f %s", score, doc.id)
 
         chunks = [d for d, _ in top_k_chunks]
         if CONFIG["retrieval"].get("neighbours", 0):
@@ -228,6 +232,38 @@ def drop_reason(quote: str, chunks) -> str:
         cause = "not in retrieved chunks"
     return f"best={best_id} coverage={best_cov:.3f} -> {cause}"
 
+
+@traceable   # a LangSmith span when LANGSMITH_TRACING=true, else a no-op
+def verify_citation(raw_quote: str, chunks) -> dict | None:
+    """The verified citation for a quote, else None if no chunk supports it.
+
+    The quote is normalised (strip_space) and matched against the chunks (match_quote).
+    source and page come from the matched chunk, never from the caller. For an OCR-tolerant
+    match the quote becomes the chunk's own text. Used by generate() and the MCP verify_quote tool.
+    """
+    quote = strip_space(raw_quote)
+    if not quote:
+        return None
+
+    match, how = match_quote(quote, chunks)
+    if not match:
+        return None
+    if how != "exact":
+        logger.debug("LOOSE MATCH %s %s", how, match.id)
+
+    cited_quote = raw_quote
+    if how == "ocr":
+        # cite the chunk's own text (OCR damage and all), not the model's cleaner copy
+        cited_quote = original_span(ocr_tolerant_match(quote, strip_space(match.page_content)),
+                                    match.page_content)
+        quote = strip_space(cited_quote)
+        logger.debug("OCR TOLERANT model: %r\n             chunk: %r", raw_quote, cited_quote)
+
+    return {"source": match.metadata["source"],
+            "page": cited_page(quote, match),
+            "quote": cited_quote}
+
+
 def generate(state: QueryState) -> dict:
     start = time.perf_counter()
     llm = get_llm().with_structured_output(Answer)
@@ -258,33 +294,16 @@ def generate(state: QueryState) -> dict:
     # compose the citations list
     citations_list = []
 
-    print("RAW ANSWER", ans["answer"])
-    print("RAW", ans["citations"])
+    logger.debug("RAW ANSWER %s", ans["answer"])
+    logger.debug("RAW %s", ans["citations"])
     for citation in ans["citations"]:
-        quote = strip_space(citation["quote"])
-
-        if not quote:
-            continue
-
-        match, how = match_quote(quote, state["chunks"])
-        if how and how != "exact":
-            print(f"LOOSE MATCH {how} {match.id}")
-
-        cited_quote = citation["quote"]
-        if how == "ocr":
-            # cite the chunk's own text (OCR damage and all), not the model's cleaner copy
-            cited_quote = original_span(ocr_tolerant_match(quote, strip_space(match.page_content)),
-                                        match.page_content)
-            quote = strip_space(cited_quote)
-            print(f"OCR TOLERANT model: {citation['quote']!r}\n             chunk: {cited_quote!r}")
-
-        if match:
-            citations_list.append({"source": match.metadata["source"],
-                                    "page": cited_page(quote, match),
-                                    "quote": cited_quote})
-        else:
-            print("dropped", citation)
-            print("DROP REASON", drop_reason(quote, state["chunks"]))
+        verified = verify_citation(citation["quote"], state["chunks"])
+        if verified:
+            citations_list.append(verified)
+        elif strip_space(citation["quote"]):     # empty quotes are skipped silently
+            logger.warning("dropped %s", citation)
+            logger.warning("DROP REASON %s",
+                           drop_reason(strip_space(citation["quote"]), state["chunks"]))
 
     ans["citations"] = citations_list
 
@@ -318,9 +337,8 @@ def rewrite(state: QueryState) -> dict:
 
     ans = llm.invoke(prompt).model_dump()     # Answer object -> plain dict
 
-    print(ans["rewritten_query"])
-    print(ans["key_terms"])
-    print(state["retries"])
+    logger.info("REWRITE %s | key terms %s | retry %d", ans["rewritten_query"], ans["key_terms"],
+                state["retries"] + 1)
 
     return {"rewritten_query" : ans["rewritten_query"],
             "key_terms": ans["key_terms"] ,
@@ -332,16 +350,16 @@ def check_grounded(state: QueryState) -> dict:
     isGrounded = False
 
     if state["answer"]["found"]:
-        print("check says found")
+        logger.debug("check says found")
     else:
-        print("check says not found")
+        logger.debug("check says not found")
 
     # found flag and citations should be consistent
     # if found, there should be citations, otherwise found flag is false and citations empty
     isGrounded = bool((state["answer"]["found"] and len(state["answer"]["citations"])) or
                 (not state["answer"]["found"] and not len(state["answer"]["citations"])))
 
-    print(isGrounded)
+    logger.debug("grounded %s", isGrounded)
     return {"grounded": isGrounded, "timings": {"check_grounded": time.perf_counter() - start}}  # stub
 
 def fallback(state: QueryState) -> dict:
@@ -350,7 +368,7 @@ def fallback(state: QueryState) -> dict:
     # fallback answer when grounded flag is false, i.e., there's inconsistency with
     # answers from llm.
 
-    print("refusal reached!")
+    logger.info("refusal reached!")
 
     # refusal = state["answer"] # TODO REMOVE
     # Comment code below to catch defects

@@ -71,5 +71,7 @@ app = stateGraph.compile()
 
 
 if __name__ == "__main__":
+    from src.log import setup_logging
+    setup_logging()
     res = app.invoke({"query": "What is the 2025 premium rate for direct contributors?"})
     print(res['answer'])

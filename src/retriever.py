@@ -6,9 +6,13 @@ retrieval.mode in config.yaml.
 import re
 from functools import lru_cache
 from langchain_core.documents import Document
+from langsmith import traceable
 from rank_bm25 import BM25Okapi
 from src.config import CONFIG
-from src.vector_store import get_vector_store
+from src.vector_store import get_vector_store, load_chunks
+from src.log import get_logger
+
+logger = get_logger(__name__)
 
 
 # Words too common to help keyword search; dropped from both queries and chunks.
@@ -48,12 +52,7 @@ def bm25_index():
     Returns:
         A (BM25Okapi, docs) pair. Score i from the index belongs to docs[i].
     """
-    data = get_vector_store().get()  # ids, documents, metadatas
-
-    # .get() returns parallel lists, not Documents; rebuild Documents keeping the id,
-    # which hybrid_search() uses to recognise the same chunk from both searches.
-    docs = [Document(id=i, page_content=t, metadata=m)
-            for i, t, m in zip(data["ids"], data["documents"], data["metadatas"])]
+    docs = load_chunks()   # keeps chunk ids, which hybrid_search() matches on
 
     return BM25Okapi([tokenize(d.page_content) for d in docs]), docs
 
@@ -96,6 +95,7 @@ def bm25_search(query: str, k: int) -> list[Document]:
     return [docs[i] for i in top_positions if scores[i] > 0]
 
 
+@traceable(run_type="retriever")   # a LangSmith span when LANGSMITH_TRACING=true, else a no-op
 def hybrid_search(query: str, ret_k: int) -> list[Document]:
     """Combine vector and BM25 results with Reciprocal Rank Fusion (RRF).
 
@@ -121,7 +121,7 @@ def hybrid_search(query: str, ret_k: int) -> list[Document]:
     # Go through each search's ranked list in turn: vector first, then BM25.
     for ranking in (vector_search(query, candidates_k), bm25_search(query, candidates_k)):
         for rank, doc in enumerate(ranking, start=1):
-            print(f"\nrank {rank:>2}  {doc.id}")
+            logger.debug("rank %2d  %s", rank, doc.id)
             rrf_scores[doc.id] = rrf_scores.get(doc.id, 0) + 1 / (rrf_k + rank)
             docs_by_id[doc.id] = doc
 
@@ -200,7 +200,7 @@ def add_neighbours(docs: list[Document]) -> list[Document]:
         if (text and nid not in grown       # one step only: never stitch a stitched chunk
                 and LIST_START.match(own_body(text, lead_in))
                 and split_header(text)[0] == split_header(doc.page_content)[0]):
-            print(f"NEIGHBOUR {doc.id} + {nid}")
+            logger.debug("NEIGHBOUR %s + %s", doc.id, nid)
             doc = Document(id=doc.id, page_content=stitch(doc.page_content, text, lead_in),
                            metadata=doc.metadata)
             merged.add(nid)

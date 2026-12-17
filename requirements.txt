@@ -3,6 +3,7 @@ langchain-text-splitters
 langchain-ollama
 langchain-chroma
 langgraph
+langsmith
 chromadb
 pymupdf
 docling                                  # ingest.parser: hybrid (scanned PDFs)
@@ -15,3 +16,5 @@ pytest
 rank_bm25
 sentence-transformers
 ruff
+mcp
+fastapi
