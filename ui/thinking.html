@@ -1,0 +1,34 @@
+<!-- Shown by app.py while the answer is being written: an elapsed-time counter and a
+     shimmering skeleton where the answer will appear. Python can't update the page during
+     the (single, long) generate step, so the counter runs in the browser.
+     {{EXPECT}} is replaced by app.py with the usual answer time in seconds.
+     Colours match the "Clinic White" theme in .streamlit/config.toml. -->
+<style>
+  html, body { margin:0; background:transparent; color:#5B6470;
+    font-family:"Source Sans Pro","Source Sans 3",system-ui,-apple-system,"Segoe UI",sans-serif; }
+  .row { display:flex; justify-content:space-between; align-items:baseline; font-size:14px;
+         padding:2px 0 10px; }
+  .time { font-variant-numeric:tabular-nums; }
+  .sk { display:grid; gap:9px; }
+  .bar { height:12px; border-radius:6px;
+         background:linear-gradient(90deg, #F1F3F2 25%, #FFFFFF 50%, #F1F3F2 75%);
+         background-size:200% 100%; animation:shimmer 1.6s ease-in-out infinite; }
+  @keyframes shimmer { from { background-position:100% 0; } to { background-position:-100% 0; } }
+  @media (prefers-reduced-motion: reduce) { .bar { animation:none; } }
+</style>
+<div class="row">
+  <span>Writing the answer and quoting the circulars…</span>
+  <span class="time"><span id="t" aria-live="off">0:00</span> · usually about {{EXPECT}} s</span>
+</div>
+<div class="sk" aria-hidden="true">
+  <div class="bar" style="width:94%"></div>
+  <div class="bar" style="width:81%"></div>
+  <div class="bar" style="width:58%"></div>
+</div>
+<script>
+  const start = Date.now(), el = document.getElementById("t");
+  setInterval(() => {
+    const s = Math.floor((Date.now() - start) / 1000);
+    el.textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  }, 1000);
+</script>

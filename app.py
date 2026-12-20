@@ -1,49 +1,55 @@
+"""Streamlit chat page for the PhilHealth policy assistant.
+
+Run: streamlit run app.py   (password in .streamlit/secrets.toml as APP_PASSWORD)
+
+Layout: a chat (question bubbles, answers with numbered sources), example questions before
+the first question, and a sidebar listing the indexed circulars. While the graph runs, a
+status box shows the real steps as each node finishes, including which pages are being
+read, then a timer and skeleton while the answer is written.
+"""
 import hmac
 import re
 from html import escape
 from pathlib import Path
 
 import streamlit as st
-import streamlit.components.v1 as components
 import yaml
 
 from src.log import setup_logging
 
 setup_logging()   # Streamlit reruns this script on every interaction; repeated calls are safe
-st.set_page_config(page_title="PhilHealth Insurance Assistant")
-st.title("Philhealth Insurance Assistant")
+st.set_page_config(page_title="PhilHealth Policy Assistant", page_icon=":material/health_and_safety:")
 
 ROOT = Path(__file__).parent
-WAITING_HTML = (ROOT / "ui" / "waiting_animation.html").read_text(encoding="utf-8")
+THINKING_HTML = (ROOT / "ui" / "thinking.html").read_text(encoding="utf-8")
+DEFAULT_ANSWER_S = 30   # first-question estimate for the timer; later ones use this session's average
 
-# Friendly names for the graph's nodes, in the order they usually run.
+# One answerable question per circular, from eval/golden_set_v2.jsonl
+EXAMPLES = [
+    "What is the 2025 premium rate for direct contributors?",
+    "What is covered by the kidney transplant package?",
+    "Are delivery fees covered under PhilHealth GAMOT?",
+    "Does the monthly basic salary include overtime pay?",
+]
+
+# Friendly names for the graph's nodes, for the optional timings line.
 STEP_NAMES = {
-    "guard": "Check question",
-    "retrieve": "Search",
-    "grade": "Rerank",
-    "rewrite": "Reword question",
-    "generate": "Write answer",
-    "check_grounded": "Verify citations",
-    "fallback": "Refuse",
+    "guard": "check", "retrieve": "search", "grade": "rerank", "rewrite": "reword",
+    "generate": "write", "check_grounded": "verify", "fallback": "refuse",
 }
 
 # Colours follow the "Clinic White" theme in .streamlit/config.toml.
 STYLE = """
 <style>
-.pa-steps { display:flex; flex-wrap:wrap; gap:6px; font-size:0.8rem; }
-.pa-step { border:1px solid #DFE3E1; border-radius:999px; padding:1px 10px; color:#111827; background:#FFFFFF;
-           font-variant-numeric:tabular-nums; }
-.pa-step::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%;
-                   background:#15803D; margin-right:6px; vertical-align:1px; }
-.pa-step.now { border-color:#15803D; color:#5B6470; }
-.pa-step.now::before { background:transparent; border:1px solid #15803D; width:4px; height:4px; }
-.pa-label { font-size:0.72rem; text-transform:uppercase; letter-spacing:0.08em; color:#5B6470; margin:0.2rem 0 0.4rem; }
-.pa-note { border-radius:8px; padding:10px 12px; margin:0 0 8px; font-size:0.92rem; line-height:1.45; }
-.pa-ok { background:#E3F5E9; color:#14532D; }
-.pa-warn { background:#FEF6CF; color:#713F12; }
-.pa-src { display:block; font-weight:600; margin-bottom:2px; }
-.pa-quote { font-style:italic; }
-.pa-meta { color:#5B6470; font-size:0.8rem; font-variant-numeric:tabular-nums; }
+.pa-label { font-size:0.72rem; text-transform:uppercase; letter-spacing:0.08em; color:#5B6470;
+            margin:0.6rem 0 0.2rem; }
+.pa-quote { border-left:3px solid #15803D; padding:2px 0 2px 12px; font-style:italic; color:#111827;
+            line-height:1.5; }
+.pa-refusal { background:#F1F3F2; border-left:3px solid #EAB308; border-radius:6px;
+              padding:10px 14px; line-height:1.5; color:#111827; }
+.pa-refusal b { display:block; margin-bottom:2px; }
+.pa-hint { color:#5B6470; font-size:0.88rem; margin-top:6px; }
+.pa-meta { color:#5B6470; font-size:0.8rem; font-variant-numeric:tabular-nums; margin-top:6px; }
 </style>
 """
 
@@ -76,43 +82,128 @@ def short_titles() -> dict:
     return {name: (entry or {}).get("short_title", "") for name, entry in registry.items()}
 
 
+@st.cache_data(show_spinner=False)
+def indexed_sources() -> list[str]:
+    """File names of the circulars in the index (not the registry: it lists unindexed ones too)."""
+    from src.vector_store import get_vector_store
+    metadatas = get_vector_store().get(include=["metadatas"])["metadatas"]
+    return sorted({m["source"] for m in metadatas})
+
+
+def doc_number(source: str) -> str:
+    """'PC2026-0020.pdf' -> 'PC 2026-0020'."""
+    return re.sub(r"^([A-Z]{2})(\d{4}-\d{4})$", r"\1 \2", Path(source).stem)
+
+
 def source_label(source: str, page: int) -> str:
     """'PC2026-0020.pdf', 9 -> 'PC 2026-0020 · Z Benefits Package for … · page 9'."""
-    stem = Path(source).stem
-    number = re.sub(r"^([A-Z]{2})(\d{4}-\d{4})$", r"\1 \2", stem)
     title = short_titles().get(source, "")
-    return " · ".join(part for part in (number, title, f"page {page}") if part)
+    return " · ".join(part for part in (doc_number(source), title, f"page {page}") if part)
 
 
-def steps_html(timings: dict, running: bool) -> str:
-    pills = [f'<span class="pa-step">{escape(STEP_NAMES.get(node, node))} {secs:.1f} s</span>'
-             for node, secs in timings.items() if node in STEP_NAMES]
-    if running:
-        pills.append('<span class="pa-step now">Working…</span>')
-    return f'<div class="pa-steps">{"".join(pills)}</div>'
+def pages_read(chunks) -> list[str]:
+    """Chunks -> one line per circular: 'PC 2026-0019 · pages 5, 6, 20'."""
+    pages = {}
+    for c in chunks:
+        pages.setdefault(c.metadata["source"], set()).add(c.metadata["page"])
+    lines = []
+    for source, nums in pages.items():
+        word = "page" if len(nums) == 1 else "pages"
+        lines.append(f"{doc_number(source)} · {word} {', '.join(str(n) for n in sorted(nums))}")
+    return lines
 
 
-def show_answer(state: dict) -> None:
-    answer = state.get("answer") or {}
+def usual_answer_s() -> int:
+    """Average 'write' time of this session's answers, for the timer's 'usually about' hint."""
+    times = [m["timings"]["generate"] for m in st.session_state.messages
+             if m["role"] == "assistant" and "generate" in m.get("timings", {})]
+    return round(sum(times) / len(times)) if times else DEFAULT_ANSWER_S
+
+
+def render_answer(answer: dict, timings: dict) -> None:
+    """The answer text with numbered, expandable sources; or a refusal note."""
     citations = answer.get("citations") or []
-    text = escape(answer.get("answer", ""))
-
     if answer.get("found") and citations:
-        st.html('<div class="pa-label">Answer</div>')
-        st.write(answer.get("answer", ""))
-        notes = "".join(
-            f'<div class="pa-note pa-ok"><span class="pa-src">{escape(source_label(c["source"], c["page"]))}</span>'
-            f'<span class="pa-quote">“{escape(c["quote"])}”</span></div>'
-            for c in citations)
-        st.html(notes)
+        st.markdown(answer.get("answer", "").replace("$", r"\$"))   # $ would start LaTeX
+        st.html('<div class="pa-label">Sources</div>')
+        for i, c in enumerate(citations, start=1):
+            with st.expander(f"[{i}]  {source_label(c['source'], c['page'])}"):
+                st.html(f'<div class="pa-quote">“{escape(c["quote"])}”</div>')
     else:
-        st.html(f'<div class="pa-note pa-warn"><span class="pa-src">No supported answer</span>{text}</div>')
+        st.html('<div class="pa-refusal"><b>Not found in the indexed circulars</b>'
+                f'{escape(answer.get("answer", ""))}'
+                '<div class="pa-hint">The assistant only answers when a circular supports it. '
+                'Try rewording, or ask about premiums, Z Benefits, GAMOT or collecting agents.'
+                '</div></div>')
 
-    timings = state.get("timings") or {}
+    if st.session_state.get("show_timings") and timings:
+        detail = " · ".join(f"{STEP_NAMES.get(k, k)} {v:.1f} s" for k, v in timings.items()
+                            if k in STEP_NAMES)
+        st.html(f'<div class="pa-meta">{sum(timings.values()):.1f} s · {escape(detail)}</div>')
+
+
+def run_question(question: str) -> dict | None:
+    """Run the graph, showing each step as it finishes. Returns the message to keep in history."""
+    status = st.status("Searching the circulars…", expanded=True)
+    thinking = st.empty()                    # timer + skeleton while the answer is written
+    answer, timings, chunks, searches = {}, {}, [], 0
+    try:
+        # "updates" yields {node: what it returned} as each node finishes
+        for event in IP_AGENT.stream({"query": question}, stream_mode="updates"):
+            for node, delta in event.items():
+                delta = delta or {}
+                thinking.empty()
+                for k, v in (delta.get("timings") or {}).items():
+                    timings[k] = timings.get(k, 0) + v   # a node can run twice (rewrite loop)
+                chunks = delta.get("chunks", chunks)
+
+                if node == "retrieve":
+                    searches += 1
+                    status.write("✓ Searched the circulars" if searches == 1 else "✓ Searched again")
+                elif node == "grade":
+                    status.write(f"✓ Picked {len(chunks)} passages to read")
+                    status.caption("  \n".join(pages_read(chunks)))
+                    status.update(label="Writing the answer…")
+                    with thinking:   # our own HTML file, never user or LLM text (see st.iframe docs)
+                        st.iframe(THINKING_HTML.replace("{{EXPECT}}", str(usual_answer_s())),
+                                  height=100)
+                elif node == "rewrite":
+                    status.write(f"↻ Reworded the question: “{delta.get('rewritten_query', '')}”")
+                    status.update(label="Searching again…")
+                elif node == "generate":
+                    answer = delta.get("answer", answer)
+                    step_s = (delta.get("timings") or {}).get("generate", 0)   # this run, not the total
+                    status.write(f"✓ Wrote the answer ({step_s:.0f} s)")
+                    status.update(label="Checking the quotes…")
+                elif node == "check_grounded":
+                    status.write("✓ Checked every quote against its circular")
+                elif node == "fallback":
+                    answer = delta.get("answer", answer)
+    except Exception as exc:  # noqa: BLE001 - any failure is shown to the user instead of a traceback
+        thinking.empty()
+        status.update(label="Something went wrong", state="error", expanded=False)
+        st.error(f"The assistant could not answer: {exc}. Check that Ollama is running, then try again.")
+        return None
+
+    thinking.empty()
     total = sum(timings.values())
-    detail = " · ".join(f"{STEP_NAMES.get(k, k).lower()} {v:.1f} s" for k, v in timings.items() if k in STEP_NAMES)
-    st.html(f'<div class="pa-meta">Answered in {total:.1f} s · {escape(detail)}</div>')
+    supported = answer.get("found") and answer.get("citations")
+    status.update(label=f"Answered in {total:.0f} s" if supported else f"No supported answer · {total:.0f} s",
+                  state="complete", expanded=False)
+    render_answer(answer, timings)
+    return {"role": "assistant", "answer": answer, "timings": timings}
 
+
+def ask(question: str) -> None:
+    """Example-question button callback: ask it on the next run."""
+    st.session_state.pending = question
+
+
+# ---------------------------------------------------------------- page
+st.html(STYLE)
+st.title("PhilHealth Policy Assistant")
+st.caption("Answers from official PhilHealth circulars, with the exact quote and page for every "
+           "answer. If the circulars don't say, it tells you instead of guessing.")
 
 if not password_ok():
     st.stop()
@@ -120,23 +211,48 @@ if not password_ok():
 # Imported only after login: loading the graph, index and models happens for real users only.
 from src.state_machine import app as IP_AGENT
 
-st.html(STYLE)
-query = st.text_input("What is your question?")
+st.session_state.setdefault("messages", [])
 
-if query:   # don't run the agent on an empty box (every page load would call the LLM)
-    waiting, progress = st.empty(), st.empty()
-    with waiting.container():
-        components.html(WAITING_HTML, height=175)
-    state = {}
-    try:
-        # stream the graph so the progress pills update as each node finishes
-        for state in IP_AGENT.stream({"query": query}, stream_mode="values"):
-            progress.html(steps_html(state.get("timings") or {}, running=True))
-    except Exception as exc:  # noqa: BLE001 - any failure is shown to the user instead of a traceback
-        waiting.empty()
-        progress.empty()
-        st.error(f"The assistant could not answer: {exc}. Check that Ollama is running, then try again.")
-        st.stop()
-    waiting.empty()
-    progress.empty()
-    show_answer(state)
+with st.sidebar:
+    st.subheader("Circulars searched")
+    titles = short_titles()
+    for source in indexed_sources():
+        st.markdown(f"**{doc_number(source)}**  \n{titles.get(source, '')}")
+    st.divider()
+    st.subheader("How it works")
+    st.caption("Finds the most relevant passages, writes an answer from them only, then checks "
+               "that every quote really appears in the circular. Unsupported quotes are removed; "
+               "with none left, it declines to answer.")
+    st.divider()
+    st.toggle("Show timings", key="show_timings")
+    clear_slot = st.empty()  # filled at the end, once messages are up to date
+
+question = st.chat_input("Ask about premiums, Z Benefits, GAMOT…") or st.session_state.pop("pending", None)
+
+for msg in st.session_state.messages:
+    with st.chat_message(msg["role"]):
+        if msg["role"] == "user":
+            st.markdown(msg["text"])
+        else:
+            render_answer(msg["answer"], msg["timings"])
+
+if not st.session_state.messages and not question:
+    st.markdown("**Try a question**")
+    left, right = st.columns(2)
+    for i, example in enumerate(EXAMPLES):
+        (left if i % 2 == 0 else right).button(example, on_click=ask, args=(example,),
+                                               key=f"example_{i}")
+
+if question:
+    st.session_state.messages.append({"role": "user", "text": question})
+    with st.chat_message("user"):
+        st.markdown(question)
+    with st.chat_message("assistant"):
+        reply = run_question(question)
+    if reply:
+        st.session_state.messages.append(reply)
+
+# Drawn last so it sees the message just added (enabled right after the first answer).
+if clear_slot.button("Clear conversation", disabled=not st.session_state.messages):
+    st.session_state.messages = []
+    st.rerun()
