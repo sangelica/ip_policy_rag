@@ -1,8 +1,15 @@
 # PhilHealth Policy & Benefits RAG Agent
 
-A local, citation-first assistant that answers questions about PhilHealth (Philippine Health Insurance Corporation) circulars and advisories, and refuses when the documents don't support an answer.
+A local, citation-first assistant that answers questions about PhilHealth (Philippine Health Insurance Corporation) circulars and advisories with page-level citations, verifies every quote against the source text in code, and refuses when the documents don't support an answer.
 
-> Status: **Phase 1, Stage 2 (upgrade loop) complete; Stage 3 (packaging) next.** Runs fully locally on Ollama. Latest eval (R26): **68 / 68 golden questions pass** across 6 documents (218 pages), with every expected page retrieved and all 10 unanswerable questions refused.
+| | |
+|---|---|
+| **Result (R26)** | 68/68 golden questions pass · hit@4 1.00 · MRR 0.948 · 10/10 unanswerable questions refused |
+| **Corpus** | 6 PhilHealth circulars, 218 pages, mostly scanned with flawed OCR |
+| **How** | LangGraph state machine · vector + BM25 with RRF retrieval · bge cross-encoder reranker · docling + Vision OCR ingestion · structured output with code-checked citations |
+| **Also** | MCP server exposing the retriever · pytest eval harness · per-node timings |
+| **Stack** | Python, LangGraph, Chroma, Ollama (qwen2.5:7b), Streamlit |
+
 
 ---
 
@@ -280,6 +287,8 @@ More detail is in [eval/RESULTS_ANALYSIS.md](eval/RESULTS_ANALYSIS.md) and [docs
 ---
 
 ## What's next
+> Status: **Phase 1, Stage 2 (upgrade loop) complete; Stage 3 (packaging) next.** Runs fully locally on Ollama. Latest eval (R26): **68 / 68 golden questions pass** across 6 documents (218 pages), with every expected page retrieved and all 10 unanswerable questions refused.
+
 
 **Finish Phase 1 (local)**
 - [x] Hybrid retrieval, reranker, rewrite loop, grounding check with fallback refusal
