@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+  <!-- Assistant chat avatar: solid deep green (the theme's primaryColor) with a white medical cross. -->
+  <circle cx="24" cy="24" r="24" fill="#00843D"/>
+  <path d="M20.5 12h7v8.5H36v7h-8.5V36h-7v-8.5H12v-7h8.5z" fill="none" stroke="#FFFFFF"
+        stroke-width="2.6" stroke-linejoin="round"/>
+</svg>

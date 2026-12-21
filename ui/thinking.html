@@ -1,29 +1,62 @@
-<!-- Shown by app.py while the answer is being written: an elapsed-time counter and a
-     shimmering skeleton where the answer will appear. Python can't update the page during
-     the (single, long) generate step, so the counter runs in the browser.
+<!-- Shown by app.py while the answer is being written: an elapsed-time counter, a badge whose
+     health icon fades to the next one every 1.6 s, and a shimmering skeleton where the answer
+     will appear. Python can't update the page during the (single, long) generate step, so the
+     counter and the icons run in the browser.
      {{EXPECT}} is replaced by app.py with the usual answer time in seconds.
-     Colours match the "Clinic White" theme in .streamlit/config.toml. -->
+     Colours: a deep green and gold, in the spirit of PhilHealth's colours (approximate, not
+     official values); greys match the "Clinic White" theme in .streamlit/config.toml. -->
 <style>
-  html, body { margin:0; background:transparent; color:#5B6470;
+  :root { --green:#00843D; --gold:#F2C230; --pale:#E8F5EC; --muted:#5B6470; }
+  html, body { margin:0; background:transparent; color:var(--muted);
     font-family:"Source Sans Pro","Source Sans 3",system-ui,-apple-system,"Segoe UI",sans-serif; }
   .row { display:flex; justify-content:space-between; align-items:baseline; font-size:14px;
          padding:2px 0 10px; }
-  .time { font-variant-numeric:tabular-nums; }
+  .time { font-variant-numeric:tabular-nums; color:var(--green); font-weight:600; }
+  .body { display:grid; grid-template-columns:48px 1fr; gap:14px; align-items:center; }
   .sk { display:grid; gap:9px; }
   .bar { height:12px; border-radius:6px;
-         background:linear-gradient(90deg, #F1F3F2 25%, #FFFFFF 50%, #F1F3F2 75%);
+         background:linear-gradient(90deg, var(--pale) 25%, #FFFFFF 50%, var(--pale) 75%);
          background-size:200% 100%; animation:shimmer 1.6s ease-in-out infinite; }
   @keyframes shimmer { from { background-position:100% 0; } to { background-position:-100% 0; } }
-  @media (prefers-reduced-motion: reduce) { .bar { animation:none; } }
+
+  .badge { position:relative; width:48px; height:48px; border-radius:50%; background:var(--green);
+           box-shadow:inset 0 0 0 2px var(--gold); }
+  .badge svg { position:absolute; inset:11px; width:26px; height:26px; fill:none; stroke:#FFFFFF;
+               stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round;
+               opacity:0; transform:scale(.7); transition:opacity .45s ease, transform .45s ease; }
+  .badge svg.on { opacity:1; transform:scale(1); }
+
+  @media (prefers-reduced-motion: reduce) {
+    .bar { animation:none; }
+    .badge svg { transition:none; transform:none; }
+  }
 </style>
 <div class="row">
   <span>Writing the answer and quoting the circulars…</span>
   <span class="time"><span id="t" aria-live="off">0:00</span> · usually about {{EXPECT}} s</span>
 </div>
-<div class="sk" aria-hidden="true">
-  <div class="bar" style="width:94%"></div>
-  <div class="bar" style="width:81%"></div>
-  <div class="bar" style="width:58%"></div>
+<div class="body">
+  <div class="badge" id="badge" aria-hidden="true">
+    <!-- capsule -->
+    <svg viewBox="0 0 24 24" class="on"><path d="M10.5 19.5l9-9a3.54 3.54 0 0 0-5-5l-9 9a3.54 3.54 0 0 0 5 5z"/><path d="M10 10l4 4"/></svg>
+    <!-- weights -->
+    <svg viewBox="0 0 24 24"><path d="M6.5 12h11"/><rect x="4" y="7.5" width="2.5" height="9" rx="1"/><rect x="17.5" y="7.5" width="2.5" height="9" rx="1"/><path d="M2.5 10v4M21.5 10v4"/></svg>
+    <!-- bike -->
+    <svg viewBox="0 0 24 24"><circle cx="6" cy="16" r="3.5"/><circle cx="18" cy="16" r="3.5"/><path d="M6 16l4-7 2 7H6zM10 9h6l-4 7M16 9l2 7M16 9l-1-2.5h2.5M8.5 8.5h3"/></svg>
+    <!-- running -->
+    <svg viewBox="0 0 24 24"><circle cx="14.5" cy="4.5" r="1.8"/><path d="M13.5 8l-2.5 5 3.5 2.5V20M11 13l-3 3.5H5M12.5 8.5l3 2.5 3-.5M13 8.5H9.5L8 11"/></svg>
+    <!-- heart rate -->
+    <svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.6-7.5-10.2A4.2 4.2 0 0 1 12 7.4a4.2 4.2 0 0 1 7.5 2.4C19.5 15.4 12 20 12 20z"/><path d="M7.5 12.5h2.2l1.4-2.5 2 4.5 1.4-2h2"/></svg>
+    <!-- apple -->
+    <svg viewBox="0 0 24 24"><path d="M12 8.2c-2-1.6-6.5-1.2-6.5 4 0 4 2.6 8.3 4.6 8.3 1 0 1.2-.5 1.9-.5s.9.5 1.9.5c2 0 4.6-4.3 4.6-8.3 0-5.2-4.5-5.6-6.5-4z"/><path d="M12 8.2c0-2 .8-3.6 2.8-4.4"/></svg>
+    <!-- water -->
+    <svg viewBox="0 0 24 24"><path d="M12 3.5s6 6.4 6 10.8a6 6 0 0 1-12 0c0-4.4 6-10.8 6-10.8z"/><path d="M9.2 14.5a2.9 2.9 0 0 0 2.6 2.8"/></svg>
+  </div>
+  <div class="sk" aria-hidden="true">
+    <div class="bar" style="width:94%"></div>
+    <div class="bar" style="width:81%"></div>
+    <div class="bar" style="width:58%"></div>
+  </div>
 </div>
 <script>
   const start = Date.now(), el = document.getElementById("t");
@@ -31,4 +64,12 @@
     const s = Math.floor((Date.now() - start) / 1000);
     el.textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
   }, 1000);
+
+  const icons = document.querySelectorAll("#badge svg");
+  let i = 0;
+  setInterval(() => {
+    icons[i].classList.remove("on");
+    i = (i + 1) % icons.length;
+    icons[i].classList.add("on");
+  }, 1600);
 </script>

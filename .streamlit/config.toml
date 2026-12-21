@@ -3,10 +3,10 @@
 [server]
 address = "localhost"   # only this Mac can open the app; share demos through a tunnel
 
-[theme]                 # "Clinic White": white, near-black text, green actions, yellow for refusals
+[theme]                 # white, near-black text, deep green actions, gold accents (app.py, ui/thinking.html)
 base = "light"
-primaryColor = "#15803D"
+primaryColor = "#00843D"
 backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F1F3F2"
+secondaryBackgroundColor = "#F2F7F3"   # sidebar: a faint green tint
 textColor = "#111827"
 font = "sans serif"

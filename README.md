@@ -43,12 +43,12 @@ It's built **skeleton first**: a thin end-to-end pipeline came first, then piece
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/demo-answer.gif" alt="The assistant answers that PhilHealth GAMOT covers up to P20,000 of outpatient medicines a year, citing PC 2026-0022 page 22 in a green box"></td>
-    <td width="50%"><img src="docs/demo-refusal.gif" alt="The assistant replies 'No supported answer' in a yellow box when asked for a per-prescription dispensing fee that the circulars don't define"></td>
+    <td width="50%"><img src="docs/demo-answer.gif" alt="Asked for the 2025 premium rate for direct contributors, the assistant shows its search and writing steps, then answers 5.0% in a green box and opens the cited quote from PA 2025-0002 page 1"></td>
+    <td width="50%"><img src="docs/demo-refusal.gif" alt="Asked for the Z Benefits package rate for a liver transplant, the assistant searches, rewords the question and searches again, then shows 'Not found in the indexed circulars' in a gold box"></td>
   </tr>
   <tr>
     <td><b>Cited answer.</b> The quote is checked against the retrieved text before it is shown.</td>
-    <td><b>Refusal.</b> The circulars set no per-prescription dispensing fee, so the assistant says so instead of guessing.</td>
+    <td><b>Refusal.</b> No circular sets a Z Benefits rate for a liver transplant, so after a second search the assistant says so instead of guessing.</td>
   </tr>
 </table>
 

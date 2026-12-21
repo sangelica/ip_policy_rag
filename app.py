@@ -38,14 +38,27 @@ STEP_NAMES = {
     "generate": "write", "check_grounded": "verify", "fallback": "refuse",
 }
 
-# Colours follow the "Clinic White" theme in .streamlit/config.toml.
+# Chat avatars: green cross for the assistant, gold person for the user. Image files, because
+# Streamlit's built-in icons can't take the theme's exact colours.
+AVATARS = {"user": str(ROOT / "ui" / "avatar_user.svg"),
+           "assistant": str(ROOT / "ui" / "avatar_assistant.svg")}
+
+# Colours: deep green #00843D (also primaryColor in .streamlit/config.toml) and gold #F2C230,
+# the same as the waiting panel in ui/thinking.html.
 STYLE = """
 <style>
+/* a thin gold line under the page title; relies on Streamlit's stHeading test id, so a
+   Streamlit update can drop it (the title itself is unaffected) */
+[data-testid="stHeading"] h1 { width:fit-content; border-bottom:3px solid #F2C230; padding-bottom:4px; }
 .pa-label { font-size:0.72rem; text-transform:uppercase; letter-spacing:0.08em; color:#5B6470;
             margin:0.6rem 0 0.2rem; }
-.pa-quote { border-left:3px solid #15803D; padding:2px 0 2px 12px; font-style:italic; color:#111827;
+/* a supported answer: faint green box with a green bar (the refusal note uses gold).
+   Targets the st.container keys "pa-answer-<n>" set in render_answer. */
+div[class*="st-key-pa-answer-"] { background:#E8F5EC; border-left:3px solid #00843D; border-radius:6px;
+                                  padding:10px 14px; }
+.pa-quote { border-left:3px solid #00843D; padding:2px 0 2px 12px; font-style:italic; color:#111827;
             line-height:1.5; }
-.pa-refusal { background:#F1F3F2; border-left:3px solid #EAB308; border-radius:6px;
+.pa-refusal { background:#FFF8E1; border-left:3px solid #F2C230; border-radius:6px;
               padding:10px 14px; line-height:1.5; color:#111827; }
 .pa-refusal b { display:block; margin-bottom:2px; }
 .pa-hint { color:#5B6470; font-size:0.88rem; margin-top:6px; }
@@ -120,11 +133,13 @@ def usual_answer_s() -> int:
     return round(sum(times) / len(times)) if times else DEFAULT_ANSWER_S
 
 
-def render_answer(answer: dict, timings: dict) -> None:
-    """The answer text with numbered, expandable sources; or a refusal note."""
+def render_answer(answer: dict, timings: dict, n: int) -> None:
+    """The answer text with numbered, expandable sources; or a refusal note.
+    n = the message's position in the chat, so each answer box gets its own container key."""
     citations = answer.get("citations") or []
     if answer.get("found") and citations:
-        st.markdown(answer.get("answer", "").replace("$", r"\$"))   # $ would start LaTeX
+        with st.container(key=f"pa-answer-{n}"):   # styled by the st-key-pa-answer- rule in STYLE
+            st.markdown(answer.get("answer", "").replace("$", r"\$"))   # $ would start LaTeX
         st.html('<div class="pa-label">Sources</div>')
         for i, c in enumerate(citations, start=1):
             with st.expander(f"[{i}]  {source_label(c['source'], c['page'])}"):
@@ -190,7 +205,7 @@ def run_question(question: str) -> dict | None:
     supported = answer.get("found") and answer.get("citations")
     status.update(label=f"Answered in {total:.0f} s" if supported else f"No supported answer · {total:.0f} s",
                   state="complete", expanded=False)
-    render_answer(answer, timings)
+    render_answer(answer, timings, n=len(st.session_state.messages))   # the slot this reply will take
     return {"role": "assistant", "answer": answer, "timings": timings}
 
 
@@ -200,7 +215,9 @@ def ask(question: str) -> None:
 
 
 # ---------------------------------------------------------------- page
-st.html(STYLE)
+# st.markdown, not st.html: in Streamlit 1.67 a style-only st.html never reaches the page
+# (checked in headless Chrome), so none of these rules applied.
+st.markdown(STYLE, unsafe_allow_html=True)
 st.title("PhilHealth Policy Assistant")
 st.caption("Answers from official PhilHealth circulars, with the exact quote and page for every "
            "answer. If the circulars don't say, it tells you instead of guessing.")
@@ -229,12 +246,12 @@ with st.sidebar:
 
 question = st.chat_input("Ask about premiums, Z Benefits, GAMOT…") or st.session_state.pop("pending", None)
 
-for msg in st.session_state.messages:
-    with st.chat_message(msg["role"]):
+for i, msg in enumerate(st.session_state.messages):
+    with st.chat_message(msg["role"], avatar=AVATARS[msg["role"]]):
         if msg["role"] == "user":
             st.markdown(msg["text"])
         else:
-            render_answer(msg["answer"], msg["timings"])
+            render_answer(msg["answer"], msg["timings"], n=i)
 
 if not st.session_state.messages and not question:
     st.markdown("**Try a question**")
@@ -245,9 +262,9 @@ if not st.session_state.messages and not question:
 
 if question:
     st.session_state.messages.append({"role": "user", "text": question})
-    with st.chat_message("user"):
+    with st.chat_message("user", avatar=AVATARS["user"]):
         st.markdown(question)
-    with st.chat_message("assistant"):
+    with st.chat_message("assistant", avatar=AVATARS["assistant"]):
         reply = run_question(question)
     if reply:
         st.session_state.messages.append(reply)
